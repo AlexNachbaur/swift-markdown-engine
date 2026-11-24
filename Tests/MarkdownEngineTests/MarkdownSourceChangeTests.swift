@@ -58,6 +58,16 @@ struct MarkdownSourceChangeTests {
             coordinator.configuration.rawSourceMode ? textView.string : coordinator.lastComputedStorage
         }
 
+        /// AppKit registers undo only for a view in a window.
+        func neverShownWindow() -> NSWindow {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+                styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView?.addSubview(textView)
+            return window
+        }
+
         func expectInStep(_ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation) {
             #expect(mirror.hasSameUTF16(as: source), comment, sourceLocation: sourceLocation)
             #expect(handle.sourceText?.hasSameUTF16(as: source) == true, comment, sourceLocation: sourceLocation)
@@ -226,20 +236,45 @@ struct MarkdownSourceChangeTests {
         editor.textView.setSelectedRange(NSRange(location: 0, length: 5))
         editor.coordinator.didMarkdownBold(nil)
         editor.expectInStep()
-        // In a headless process AppKit's undo leaves out the change notification it
-        // sends in an app; the storage edits behind it are the real ones.
         while undo.canUndo {
             undo.undo()
-            editor.textView.didChangeText()
+            #expect(editor.source == editor.textView.string)
             editor.expectInStep("undo")
         }
         #expect(editor.source == "hello")
         while undo.canRedo {
             undo.redo()
-            editor.textView.didChangeText()
+            #expect(editor.source == editor.textView.string)
             editor.expectInStep("redo")
         }
         #expect(editor.source == "**hello**!")
+    }
+
+    @Test("⌘Z and ⇧⌘Z are reported, and a stack recorded on other accents is dropped")
+    func undoAndRedoActions() throws {
+        let editor = Editor("caf\u{E9}")
+        let window = editor.neverShownWindow()
+        defer { window.contentView = nil }
+        let undo = try #require(editor.textView.undoManager)
+        editor.type("!", at: 4)
+        editor.textView.breakUndoCoalescing()
+        // The menu items' actions, which the text view takes (NativeTextView+UndoGuard).
+        editor.textView.undo(nil)
+        #expect(editor.source == "caf\u{E9}")
+        editor.expectInStep("undo")
+        editor.textView.redo(nil)
+        #expect(editor.source == "caf\u{E9}!")
+        editor.expectInStep("redo")
+        // The binding hands over the same text with the accent decomposed: the
+        // stack's ranges are for other text now.
+        editor.coordinator.noteUndoBaseline(for: editor.coordinator.documentId, text: editor.textView.string)
+        editor.coordinator.rebuildTextStorageAndStyle(editor.textView, from: "cafe\u{301}!")
+        editor.expectInStep("new value")
+        #expect(undo.canUndo)
+        editor.textView.undo(nil)
+        #expect(!undo.canUndo)
+        #expect(editor.source.hasSameUTF16(as: "cafe\u{301}!"))
+        editor.expectInStep("dropped stack")
     }
 
     // MARK: - Composition
