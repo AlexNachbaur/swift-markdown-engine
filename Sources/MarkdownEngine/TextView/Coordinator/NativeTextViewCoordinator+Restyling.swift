@@ -56,6 +56,7 @@ extension NativeTextViewCoordinator {
         }
         lastSyncedText = text
         lastComputedStorage = text
+        needsRebuildAfterWrite = false
         previousDisplayLength = (displayText as NSString).length
         let nsDisplay = displayText as NSString
         // The selection this document was left with (see `leftSelections`). Set
@@ -217,6 +218,8 @@ extension NativeTextViewCoordinator {
             nativeTextView.updateWideTableOverlays()
             nativeTextView.updateHTMLBlockViews()
         }
+        // The rebuild is done, and a handler may edit.
+        isRebuildingDocument = false
         reportSourceChange(origin: origin)
     }
 
