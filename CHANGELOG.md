@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Over a fenced code block the pointer is the system I-beam again. With `cursorFollowsSpanInk` on, any run with a background and an ink of its own got the recolored I-beam, and every syntax-colored code token has both (the highlighter's background, the token's color), so the I-beam was redrawn in token colors and looked see-through. Only an extension's own content gets it now, recognised by the exact ink and block its `contentAttributes` paint. That also brings it to a block painted with `.markdownBlockBackground` (an inverted `==highlight==`), which the old test did not see, so the system I-beam disappeared into the block there.
 - A change between precomposed and decomposed accents reaches the `text` binding, and one in the binding reaches the text view. Swift's `==` calls them equal.
 - A composition over a selection, cancelled, writes the deleted selection to the `text` binding at once instead of with the next edit.
+- An edit and another change in one event (a new `text` value, a font change, the raw source toggle, an edit that reverts the first) no longer leave the binding with a text the editor doesn't show.
+- An unmounted editor is freed: the viewport observers kept its scroll view, text view and coordinator alive.
+- Replace All with a shorter replacement no longer throws, and several replacements accepted before one `didChangeText` no longer corrupt the storage form.
 - Undo and redo reach the `text` binding and the styling at once. With TextKit 2, AppKit's undo doesn't say that the text changed, so they waited for the next edit.
 
 ## [0.16.0] - 2026-11-15

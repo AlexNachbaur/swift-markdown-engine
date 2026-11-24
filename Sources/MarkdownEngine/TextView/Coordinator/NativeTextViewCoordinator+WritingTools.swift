@@ -44,19 +44,23 @@ extension NativeTextViewCoordinator {
         )
         wikiLinkMetadata = storageState.metadata
         let storage = storageState.storage
-        reportSourceChange(to: storage, origin: .editor)
+        lastComputedStorage = storage
+        previousDisplayLength = (sourceText as NSString).length
 
         // Binding is already equal to `storage` after undo so SwiftUI won't re-render — rebuild the textView directly.
         if postUndo != nil {
-            rebuildTextStorageAndStyle(textView, from: storage)
+            rebuildTextStorageAndStyle(textView, from: storage, origin: .editor)
         }
         // Don't pre-set `lastSyncedText` — leaving it stale lets updateNSView do its
         // normal rebuild (restyle + re-measure) so the accepted WT result stays visible.
         let target = documentId
         DispatchQueue.main.async { [self] in
             guard bindingFollows(target) else { return }
-            text = storage
+            // The handler below may have edited the text since.
+            didInitialFormatting = false
+            text = lastComputedStorage
         }
+        reportSourceChange(origin: .editor)
     }
 
     /// Whether an edit made during a session is final. Inline results stream in
@@ -83,14 +87,7 @@ extension NativeTextViewCoordinator {
         )
         wikiLinkMetadata = storageState.metadata
         lastComputedStorage = storageState.storage
-        let storage = storageState.storage
-        guard !storage.hasSameUTF16(as: lastSyncedText) else { return }
-        let target = documentId
-        DispatchQueue.main.async { [self] in
-            guard bindingFollows(target) else { return }
-            lastSyncedText = storage
-            text = storage
-        }
+        queueBindingWrite()
     }
 
     /// A panel result's AppKit list becomes Markdown (`TextListMarkdown`), as its own
