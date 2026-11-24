@@ -44,6 +44,7 @@ extension NativeTextViewCoordinator {
         )
         wikiLinkMetadata = storageState.metadata
         let storage = storageState.storage
+        reportSourceChange(to: storage, origin: .editor)
 
         // Binding is already equal to `storage` after undo so SwiftUI won't re-render — rebuild the textView directly.
         if postUndo != nil {
@@ -83,7 +84,7 @@ extension NativeTextViewCoordinator {
         wikiLinkMetadata = storageState.metadata
         lastComputedStorage = storageState.storage
         let storage = storageState.storage
-        guard storage != lastSyncedText else { return }
+        guard !storage.hasSameUTF16(as: lastSyncedText) else { return }
         let target = documentId
         DispatchQueue.main.async { [self] in
             guard bindingFollows(target) else { return }

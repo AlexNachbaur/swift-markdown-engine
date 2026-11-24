@@ -9,9 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - HTML blocks (CommonMark §4.6) render inline, sized to their content, through the new `HTMLBlockRenderer` service; the opt-in `MarkdownEngineWebKit` product ships `WebKitHTMLBlockRenderer`. Without a renderer HTML stays literal text. Only blocks near the screen get a view; the rest are measured off screen, and the WebKit renderer reuses views from one app-wide pool.
+- `NativeTextViewWrapper.onSourceChange` reports every change to the source text as edits in its own offsets, so an embedder can keep a mirror. Smart input, compositions, Writing Tools, undo and a new `text` value are all included.
+- `MarkdownEditorHandle` gives an embedder the mounted editor's text view, its source text, and ranges mapped between the display and the source.
 
 ### Fixed
 - Over a fenced code block the pointer is the system I-beam again. With `cursorFollowsSpanInk` on, any run with a background and an ink of its own got the recolored I-beam, and every syntax-colored code token has both (the highlighter's background, the token's color), so the I-beam was redrawn in token colors and looked see-through. Only an extension's own content gets it now, recognised by the exact ink and block its `contentAttributes` paint. That also brings it to a block painted with `.markdownBlockBackground` (an inverted `==highlight==`), which the old test did not see, so the system I-beam disappeared into the block there.
+- A change between precomposed and decomposed accents reaches the `text` binding, and one in the binding reaches the text view. Swift's `==` calls them equal.
+- A composition over a selection, cancelled, writes the deleted selection to the `text` binding at once instead of with the next edit.
 
 ## [0.16.0] - 2026-11-15
 
