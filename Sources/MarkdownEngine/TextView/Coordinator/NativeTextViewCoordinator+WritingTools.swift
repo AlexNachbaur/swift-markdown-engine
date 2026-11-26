@@ -37,7 +37,11 @@ extension NativeTextViewCoordinator {
         // ⌘Z mid-session on 15.1–26: Apple's stale accept action corrupts the text and
         // leaves 0.1pt marker fonts behind; the post-undo snapshot is the true state.
         let sourceText = postUndo ?? textView.string
-        rebuildStoredText(from: sourceText, attributes: textView.textStorage)
+        rebuildStoredText(
+            from: sourceText,
+            // The text view's attributes are another text's when the snapshot isn't its.
+            attributes: sourceText.hasSameUTF16(as: textView.string) ? textView.textStorage : nil
+        )
         let storage = lastComputedStorage
         previousDisplayLength = (sourceText as NSString).length
 
@@ -81,7 +85,7 @@ extension NativeTextViewCoordinator {
     private func rebuildStoredText(from text: String, attributes: NSTextStorage?) {
         let storageState = WikiLinkService.makeStorageState(
             from: text,
-            existingMetadata: wikiLinkMetadata,
+            existingMetadata: wikiLinkMetadata(in: text),
             textStorage: attributes
         )
         wikiLinkMetadata = storageState.metadata
