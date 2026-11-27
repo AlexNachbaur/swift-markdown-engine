@@ -688,6 +688,7 @@ struct MarkdownSourceChangeTests {
         @Published var reports = true
         @Published var unrelated = 0
         @Published var handle = MarkdownEditorHandle()
+        var parkingKey: String?
         var mirror = ""
         var origins: [MarkdownSourceChange.Origin] = []
 
@@ -708,7 +709,7 @@ struct MarkdownSourceChangeTests {
                 let _ = configuration.rawSourceMode = model.raw
                 NativeTextViewWrapper(
                     text: $model.text, configuration: configuration, fontSize: model.fontSize,
-                    documentId: model.documentId,
+                    documentId: model.documentId, parkingKey: model.parkingKey,
                     onSourceChange: model.reports ? { model.receive($0) } : nil, handle: model.handle
                 )
                 .id(model.identity)
@@ -722,9 +723,10 @@ struct MarkdownSourceChangeTests {
         let window: NSWindow
         let host: NSHostingView<Host>
 
-        init(reports: Bool = true) async {
+        init(reports: Bool = true, parkingKey: String? = nil) async {
             _ = NSApplication.shared
             model.reports = reports
+            model.parkingKey = parkingKey
             host = NSHostingView(rootView: Host(model: model))
             // Never shown.
             window = NSWindow(
@@ -932,6 +934,41 @@ struct MarkdownSourceChangeTests {
         #expect(editor.model.handle.sourceText == nil)
         for _ in 0..<50 where coordinator != nil { await editor.settle() }
         #expect(coordinator == nil)
+    }
+
+    @Test("A parked editor comes back to its handle, and the mirror stays in step")
+    func parkedEditor() async throws {
+        let key = "source-changes-\(UUID().uuidString)"
+        defer { EditorParking.parked[key] = nil }
+        let editor = await Mounted(parkingKey: key)
+        let textView = try #require(editor.model.handle.textView)
+        try editor.type("x")
+        await editor.settle()
+        editor.model.isMounted = false
+        await editor.settle()
+        #expect(EditorParking.parked[key] != nil)
+        #expect(editor.model.handle.textView == nil)
+        // Rewritten while the editor was away.
+        editor.model.text = "abcx, and more"
+        editor.model.isMounted = true
+        await editor.settle()
+        #expect(editor.model.handle.textView === textView)
+        #expect(editor.model.origins == [.start, .editor, .binding])
+        editor.expectInStep()
+        try editor.type("y")
+        await editor.settle()
+        #expect(editor.model.text == "abcx, and morey")
+        editor.expectInStep()
+        // Back on another document.
+        editor.model.isMounted = false
+        await editor.settle()
+        editor.model.documentId = "B"
+        editor.model.text = "doc B"
+        editor.model.isMounted = true
+        await editor.settle()
+        #expect(editor.model.handle.textView === textView)
+        #expect(editor.model.origins.last == .start)
+        editor.expectInStep()
     }
 
     @Test("A Writing Tools panel result is reported when it lands, and so is typing after it")
