@@ -727,7 +727,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         // SwiftUI can hand over the new documentId one pass before its text (Nodes
         // loads the file after the switch): this pass then still carries the
         // outgoing document's. Read before the rebuild moves `lastSyncedText`.
-        let carriesOutgoingText = isNodeSwitch && text == context.coordinator.lastSyncedText
+        let carriesOutgoingText = isNodeSwitch && text.hasSameUTF16(as: context.coordinator.lastSyncedText)
         if isNodeSwitch {
             // Save the outgoing document's scroll position — unless it just left
             // the retained set, in which case let it reset to top next time.

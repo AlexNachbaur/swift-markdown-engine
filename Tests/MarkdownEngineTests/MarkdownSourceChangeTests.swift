@@ -528,6 +528,17 @@ struct MarkdownSourceChangeTests {
         editor.expectInStep()
     }
 
+    @Test("A caret left in precomposed accents isn't put back into decomposed ones")
+    func selectionAcrossNormalization() {
+        let editor = Editor("caf\u{E9}")
+        editor.coordinator.lastSyncedText = "caf\u{E9}"
+        editor.textView.setSelectedRange(NSRange(location: 4, length: 0))
+        editor.coordinator.noteSelection(for: "A", in: editor.textView)
+        // At 4 in the decomposed text, the caret would sit inside the "é".
+        #expect(editor.coordinator.selectionToRestore(for: "A", text: "cafe\u{301}") == nil)
+        #expect(editor.coordinator.selectionToRestore(for: "A", text: "caf\u{E9}") == NSRange(location: 4, length: 0))
+    }
+
     @Test("A typed normalization change reaches the binding", arguments: [false, true])
     func normalizationReachesBinding(raw: Bool) async {
         var text = "caf\u{E9}"

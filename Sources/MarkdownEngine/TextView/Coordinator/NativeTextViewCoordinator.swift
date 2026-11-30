@@ -86,7 +86,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// into the text it was left with. A switch's first pass can carry another
     /// document's text and a remount's an empty buffer; those keep it for later.
     func selectionToRestore(for documentId: String, text: String) -> NSRange? {
-        guard let left = leftSelections[documentId], left.text == text else { return nil }
+        guard let left = leftSelections[documentId], left.text.hasSameUTF16(as: text) else { return nil }
         leftSelections[documentId] = nil
         return left.range
     }
