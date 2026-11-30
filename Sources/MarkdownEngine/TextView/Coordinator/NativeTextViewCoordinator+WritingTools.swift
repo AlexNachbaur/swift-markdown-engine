@@ -37,14 +37,8 @@ extension NativeTextViewCoordinator {
         // ⌘Z mid-session on 15.1–26: Apple's stale accept action corrupts the text and
         // leaves 0.1pt marker fonts behind; the post-undo snapshot is the true state.
         let sourceText = postUndo ?? textView.string
-        let storageState = WikiLinkService.makeStorageState(
-            from: sourceText,
-            existingMetadata: wikiLinkMetadata,
-            textStorage: textView.textStorage
-        )
-        wikiLinkMetadata = storageState.metadata
-        let storage = storageState.storage
-        lastComputedStorage = storage
+        rebuildStoredText(from: sourceText, attributes: textView.textStorage)
+        let storage = lastComputedStorage
         previousDisplayLength = (sourceText as NSString).length
 
         // Binding is already equal to `storage` after undo so SwiftUI won't re-render — rebuild the textView directly.
@@ -75,17 +69,23 @@ extension NativeTextViewCoordinator {
         }
     }
 
-    /// The binding takes a final edit now, as stored text, rebuilt in full: the
-    /// incremental wiki splice trusts a storage the held inline edits never updated.
+    /// The binding takes a final edit now, as stored text.
     func syncBindingDuringWritingTools(_ textView: NSTextView) {
+        rebuildStoredText(from: textView.string, attributes: textView.textStorage)
+        queueBindingWrite()
+    }
+
+    /// The stored text of `text`, rebuilt in full: the incremental wiki splice
+    /// trusts a storage the held inline edits never updated. Link ids are read
+    /// from `attributes`.
+    private func rebuildStoredText(from text: String, attributes: NSTextStorage?) {
         let storageState = WikiLinkService.makeStorageState(
-            from: textView.string,
+            from: text,
             existingMetadata: wikiLinkMetadata,
-            textStorage: textView.textStorage
+            textStorage: attributes
         )
         wikiLinkMetadata = storageState.metadata
         lastComputedStorage = storageState.storage
-        queueBindingWrite()
     }
 
     /// A panel result's AppKit list becomes Markdown (`TextListMarkdown`), as its own
