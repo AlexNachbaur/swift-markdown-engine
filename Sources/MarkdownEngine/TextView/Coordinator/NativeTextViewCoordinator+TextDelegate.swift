@@ -105,7 +105,8 @@ extension NativeTextViewCoordinator {
         }
         if wtSession, !wtActive {
             convertWritingToolsLists(tv, editedRange: pendingEditedRange ?? tv.textStorage?.editedRange)
-            syncBindingDuringWritingTools(tv)
+            // A composition isn't text yet; it reaches the binding when it commits.
+            if !tv.hasMarkedText() { syncBindingDuringWritingTools(tv) }
         }
         if wtActive && wtDetectedMode == .proofread { return }
 
