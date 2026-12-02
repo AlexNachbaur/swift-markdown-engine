@@ -63,8 +63,10 @@ public final class MarkdownEditorHandle {
     /// Puts edits made elsewhere into the source text, such as another person's,
     /// merged in by the embedder. They are applied as a keystroke is, but with no
     /// undo entry and no smart input, and aren't reported back as a
-    /// ``MarkdownSourceChange``. The caret, the selection and the text on screen
-    /// stay where they were. It works in view mode too.
+    /// ``MarkdownSourceChange``. The caret and the selection stay with their text.
+    /// While editing with the caret on screen, its line (a selection's first) stays
+    /// where it is on screen; otherwise the line at the top does. It works in view
+    /// mode too.
     ///
     /// The edits are in the source text as ``sourceText`` holds it, ordered as a
     /// ``MarkdownSourceChange``'s are. If the text the editor ends up with differs

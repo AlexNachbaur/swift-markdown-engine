@@ -3,7 +3,8 @@
 //  MarkdownEngineTests
 //
 //  Another person's edits above and below what is on screen leave the same text
-//  at the top of it, in view mode and while editing. In a window, off screen.
+//  at the top of it, and while editing with the caret on screen, the caret's line
+//  where it is. In a window, off screen.
 //
 
 import AppKit
@@ -59,8 +60,10 @@ struct ExternalEditsViewportTests {
         return (offset, lineTop - (top - 1))
     }
 
-    @Test("Fifty lines above and fifty below leave the same text at the top", arguments: [false, true])
-    func linesAboveAndBelow(isEditable: Bool) async throws {
+    /// In view mode, and editing with the caret on screen or away from it.
+    @Test("Fifty lines above and fifty below leave the same text at the top",
+          arguments: [(false, false), (true, true), (true, false)])
+    func linesAboveAndBelow(isEditable: Bool, caretOnScreen: Bool) async throws {
         _ = NSApplication.shared
         let document = Document(Self.document)
         let handle = MarkdownEditorHandle()
@@ -85,7 +88,7 @@ struct ExternalEditsViewportTests {
         scrollView.reflectScrolledClipView(clip)
         try await Task.sleep(nanoseconds: 300_000_000)
         if isEditable {
-            let caret = try topCharacter(textView, scrollView).offset + 40
+            let caret = caretOnScreen ? try topCharacter(textView, scrollView).offset + 40 : 0
             textView.setSelectedRange(NSRange(location: caret, length: 0))
         }
         let caret = textView.selectedRange()
@@ -113,10 +116,161 @@ struct ExternalEditsViewportTests {
         #expect(after.offset == before.offset + above, "top character \(before.offset) became \(after.offset), \(above) put in above")
         #expect(abs(after.below - before.below) <= 1, "its line moved from \(before.below) to \(after.below)")
         if isEditable {
-            #expect(textView.selectedRange() == NSRange(location: caret.location + above, length: 0))
+            #expect(textView.selectedRange() == NSRange(location: caret.location + (caretOnScreen ? above : 0), length: 0))
         }
         #expect(coordinator.debugRebuildCount == rebuilds)
         #expect(document.text.hasSameUTF16(as: handle.sourceText ?? ""))
+    }
+
+    /// How far below the top of the visible text the line holding `offset` starts.
+    private func lineBelowTop(_ offset: Int, _ textView: NSTextView, _ scrollView: NSScrollView) throws -> CGFloat {
+        let layout = try #require(textView.textLayoutManager)
+        let content = try #require(layout.textContentManager)
+        let location = try #require(content.location(layout.documentRange.location, offsetBy: offset))
+        var line = CGRect.null
+        layout.enumerateTextSegments(in: NSTextRange(location: location), type: .standard, options: []) { _, frame, _, _ in
+            line = frame
+            return false
+        }
+        let top = scrollView.contentView.bounds.minY + scrollView.contentInsets.top
+        return textView.rectInClipView(line.offsetBy(dx: textView.textContainerOrigin.x, dy: textView.textContainerOrigin.y)).minY - top
+    }
+
+    /// What a person typing three quarters of the way down the screen saw: each
+    /// line another person put in between the top and theirs pushed it down, until
+    /// it went off the bottom. With and without a reading column, and for a
+    /// selection, whose first line stays put.
+    @Test("Lines put in on screen above the caret leave the caret's line where it is",
+          arguments: [nil, 680] as [CGFloat?], [0, 10])
+    func linesAboveTheCaretOnScreen(readingWidth: CGFloat?, selected: Int) async throws {
+        _ = NSApplication.shared
+        var parts: [String] = []
+        for index in 0..<60 {
+            if index % 8 == 0 { parts.append("## Part \(index / 8)") }
+            parts.append("Line \(index) of a short document, with some **bold** text.")
+        }
+        let document = Document(parts.joined(separator: "\n\n") + "\n")
+        let handle = MarkdownEditorHandle()
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.readingWidth = readingWidth
+        configuration.safeAreaInsets = SafeAreaInsets(top: 52)
+        let host = NSHostingView(rootView: NativeTextViewWrapper(
+            text: Binding(get: { document.text }, set: { document.text = $0 }), configuration: configuration,
+            isEditable: true, handle: handle))
+        let window = NSWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 800, height: 600),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        let scrollView = try #require(descendant(NSScrollView.self, in: host))
+        let textView = try #require(handle.textView)
+        let clip = scrollView.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 200))
+        scrollView.reflectScrolledClipView(clip)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        window.makeFirstResponder(textView)
+        // Three quarters of the way down what is on screen.
+        let visible = clip.bounds.height - scrollView.contentInsets.top
+        let point = textView.convert(
+            NSPoint(x: textView.textContainerOrigin.x + 30, y: clip.bounds.minY + scrollView.contentInsets.top + visible * 0.75),
+            from: clip)
+        textView.setSelectedRange(NSRange(location: textView.characterIndexForInsertion(at: point), length: selected))
+        let before = try lineBelowTop(textView.selectedRange().location, textView, scrollView)
+
+        for step in 0..<8 {
+            // A line put in at the start of a line between the top and the caret's.
+            let source = try #require(handle.sourceText) as NSString
+            let caret = try #require(handle.sourceRange(forDisplayRange: textView.selectedRange()))
+            let top = try #require(handle.sourceRange(forDisplayRange: NSRange(
+                location: try topCharacter(textView, scrollView).offset, length: 0)))
+            let at = source.lineRange(for: NSRange(location: (top.location + caret.location) / 2, length: 0)).location
+            #expect(handle.applyExternalEdits([MarkdownSourceEdit(range: NSRange(location: at, length: 0), replacement: "‹remote line›\n")]) == .applied)
+            try await Task.sleep(nanoseconds: 50_000_000)
+            let now = try lineBelowTop(textView.selectedRange().location, textView, scrollView)
+            #expect(abs(now - before) <= 1, "after line \(step), the caret's line moved from \(before) to \(now) below the top")
+            #expect(textView.selectedRange().length == selected)
+            if selected == 0 {
+                textView.insertText("x", replacementRange: textView.selectedRange())
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+    }
+
+    /// Text put in after the caret on the empty line that ends a document leaves
+    /// that line, now the start of the text put in, where it was.
+    @Test("Text added at the end leaves the caret's line after a final line break where it is")
+    func textAddedAtTheEnd() async throws {
+        _ = NSApplication.shared
+        let lines = (0..<60).map { "Line \($0) of a short document." }
+        let document = Document(lines.joined(separator: "\n\n") + "\n")
+        let handle = MarkdownEditorHandle()
+        let host = NSHostingView(rootView: NativeTextViewWrapper(
+            text: Binding(get: { document.text }, set: { document.text = $0 }), isEditable: true, handle: handle))
+        let window = NSWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 800, height: 600),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        let scrollView = try #require(descendant(NSScrollView.self, in: host))
+        let textView = try #require(handle.textView)
+        window.makeFirstResponder(textView)
+        let length = (textView.string as NSString).length
+        textView.setSelectedRange(NSRange(location: length, length: 0))
+        let clip = scrollView.contentView
+        let height = try #require(scrollView.documentView as? NativeTextViewContainer).scrollableContentHeight
+        clip.scroll(to: NSPoint(x: 0, y: height - clip.bounds.height - 100))
+        scrollView.reflectScrolledClipView(clip)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let before = try lineBelowTop(length, textView, scrollView)
+
+        let source = try #require(handle.sourceText) as NSString
+        #expect(handle.applyExternalEdits([MarkdownSourceEdit(range: NSRange(location: source.length, length: 0), replacement: "Added")]) == .applied)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        #expect(textView.selectedRange() == NSRange(location: length, length: 0))
+        let after = try lineBelowTop(length, textView, scrollView)
+        #expect(abs(after - before) <= 1, "the caret's line moved from \(before) to \(after) below the top")
+    }
+
+    /// An editor that fits its content never scrolls itself: the scroll view
+    /// around it does, once it has grown.
+    @Test("An editor that fits its content doesn't scroll itself for edits above the caret")
+    func fitsContent() async throws {
+        _ = NSApplication.shared
+        let lines = (0..<30).map { "Line \($0) of a short document." }
+        let document = Document(lines.joined(separator: "\n\n") + "\n")
+        let handle = MarkdownEditorHandle()
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.heightBehavior = .fitsContent
+        let host = NSHostingView(rootView: ScrollView { NativeTextViewWrapper(
+            text: Binding(get: { document.text }, set: { document.text = $0 }), configuration: configuration,
+            isEditable: true, handle: handle) })
+        let window = NSWindow(
+            contentRect: NSRect(x: -10_000, y: -10_000, width: 800, height: 600),
+            styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        let textView = try #require(handle.textView)
+        let clip = try #require(textView.enclosingScrollView).contentView
+        window.makeFirstResponder(textView)
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length - 5, length: 0))
+        let before = clip.bounds.origin.y
+        for step in 0..<5 {
+            #expect(handle.applyExternalEdits([MarkdownSourceEdit(range: NSRange(location: 0, length: 0), replacement: "Remote \(step)\n\n")]) == .applied)
+            #expect(clip.bounds.origin.y == before, "after edit \(step) the editor scrolled itself to \(clip.bounds.origin.y)")
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
     }
 
     /// S9's timings, opt-in with `MDE_PERF=1`: a duration depends on the machine.

@@ -43,7 +43,7 @@ extension NativeTextViewCoordinator {
         let pendingRestore = pendingScrollRestoreDocumentId
         let restoring = pendingRestore != nil
             || (textView.enclosingScrollView as? ClampedScrollView)?.hasPendingScrollRestore == true
-        let anchor = restoring ? nil : visibleLine(in: textView)
+        let anchor = restoring ? nil : screenAnchor(in: textView)
         var selection = textView.selectedRanges.map(\.rangeValue)
         let expected = NSMutableString(string: source)
         for edit in edits { expected.replaceCharacters(in: edit.range, with: edit.replacement) }
@@ -60,7 +60,15 @@ extension NativeTextViewCoordinator {
         }
         isApplyingExternalEdits = false
         pendingScrollRestoreDocumentId = pendingRestore
-        if let anchor { keep(anchor, through: replacements.flatMap(\.moves), in: textView) }
+        switch anchor {
+        case .caret(let above):
+            keep(line: (textView.selectedRange().location, above), in: textView)
+        case .top(let offset, let above):
+            let moved = replacements.flatMap(\.moves).reduce(offset) { $1.carrying($0) }
+            keep(line: (moved, above), in: textView)
+        case nil:
+            break
+        }
         // The engine can write a text that isn't the one it was given, for a link
         // shown under its target's current name or one with no name, whose id the
         // text view can't hold. A mirror has the edits as given, so it is told.
@@ -266,6 +274,32 @@ extension NativeTextViewCoordinator {
 
     // MARK: - What is on screen
 
+    /// The line that stays where it is on screen while others' edits go in.
+    private enum ScreenAnchor {
+        /// The caret's line, or the line a selection starts on, how far above the
+        /// top of the visible text it starts.
+        case caret(above: CGFloat)
+        /// The first line at the top of the visible text: where its text starts,
+        /// and how far above the top its line starts.
+        case top(offset: Int, above: CGFloat)
+    }
+
+    /// While editing with the caret on screen, its line: someone typing there
+    /// keeps their place when lines go in above it on screen. Otherwise the line
+    /// at the top. An editor that fits its content shows all of it, so its caret
+    /// always reads as on screen; the scroll view around it does the scrolling.
+    private func screenAnchor(in textView: NSTextView) -> ScreenAnchor? {
+        guard let scrollView = textView.enclosingScrollView else { return nil }
+        let clip = scrollView.contentView.bounds
+        let top = clip.minY + scrollView.contentInsets.top
+        let fitsContent = (scrollView as? ClampedScrollView)?.fitsContent == true
+        if textView.isEditable, !fitsContent, let line = lineFrame(at: textView.selectedRange().location, in: textView),
+           line.maxY > top, line.minY < clip.maxY {
+            return .caret(above: top - line.minY)
+        }
+        return visibleLine(in: textView).map { .top(offset: $0.offset, above: $0.above) }
+    }
+
     /// The first line at the top of the visible text: where its text starts, and
     /// how far above the top its line starts.
     private func visibleLine(in textView: NSTextView) -> (offset: Int, above: CGFloat)? {
@@ -275,7 +309,8 @@ extension NativeTextViewCoordinator {
         let start = layout.textViewportLayoutController.viewportRange?.location ?? layout.documentRange.location
         var line: (offset: Int, above: CGFloat)?
         layout.enumerateTextLayoutFragments(from: start, options: [.ensuresLayout]) { fragment in
-            let frame = textView.rectInClipView(fragment.layoutFragmentFrame)
+            let frame = textView.rectInClipView(fragment.layoutFragmentFrame.offsetBy(
+                dx: textView.textContainerOrigin.x, dy: textView.textContainerOrigin.y))
             guard frame.maxY > top else { return true }
             let fragmentOffset = content.offset(from: layout.documentRange.location, to: fragment.rangeInElement.location)
             let visible = fragment.textLineFragments.first { frame.minY + $0.typographicBounds.maxY > top }
@@ -287,27 +322,49 @@ extension NativeTextViewCoordinator {
         return line
     }
 
-    /// Scrolls so that the line `line` was taken from, wherever `moves` took it, is
-    /// where it was on screen.
-    private func keep(_ line: (offset: Int, above: CGFloat), through moves: [DisplayEditRegion], in textView: NSTextView) {
-        guard let scrollView = textView.enclosingScrollView, let layout = textView.textLayoutManager,
-              let content = layout.textContentManager else { return }
-        let offset = min(moves.reduce(line.offset) { $1.carrying($0) }, textView.textStorage?.length ?? 0)
-        guard let location = content.location(layout.documentRange.location, offsetBy: offset) else { return }
+    /// Where the line holding `offset` is, in the clip view. The end of the text
+    /// has no fragment of its own, and after a line break it is a line of its
+    /// own: the caret's place there stands for it.
+    private func lineFrame(at offset: Int, in textView: NSTextView) -> CGRect? {
+        guard let layout = textView.textLayoutManager, let content = layout.textContentManager else { return nil }
+        let origin = textView.textContainerOrigin
+        if offset >= textView.textStorage?.length ?? 0 {
+            var caret: CGRect?
+            layout.ensureLayout(for: NSTextRange(location: layout.documentRange.endLocation))
+            layout.enumerateTextSegments(
+                in: NSTextRange(location: layout.documentRange.endLocation), type: .standard, options: []
+            ) { _, frame, _, _ in
+                caret = textView.rectInClipView(frame.offsetBy(dx: origin.x, dy: origin.y))
+                return false
+            }
+            return caret
+        }
+        guard let location = content.location(layout.documentRange.location, offsetBy: offset) else { return nil }
+        var line: CGRect?
         layout.enumerateTextLayoutFragments(from: location, options: [.ensuresLayout]) { fragment in
-            let frame = textView.rectInClipView(fragment.layoutFragmentFrame)
+            let frame = textView.rectInClipView(fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y))
             let inFragment = content.offset(from: fragment.rangeInElement.location, to: location)
             let lineFragment = fragment.textLineFragments.first { NSLocationInRange(inFragment, $0.characterRange) }
                 ?? fragment.textLineFragments.last
-            let top = frame.minY + (lineFragment?.typographicBounds.minY ?? 0) + line.above
-            let clip = scrollView.contentView
-            let target = top - scrollView.contentInsets.top
-            if abs(clip.bounds.origin.y - target) > 0.5 {
-                (scrollView as? ClampedScrollView)?.cancelPendingScrollRestore()
-                clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: target))
-                scrollView.reflectScrolledClipView(clip)
-            }
+            let bounds = lineFragment?.typographicBounds ?? CGRect(origin: .zero, size: frame.size)
+            line = CGRect(x: frame.minX, y: frame.minY + bounds.minY, width: frame.width, height: bounds.height)
             return false
+        }
+        return line
+    }
+
+    /// Scrolls so that the line holding `line.offset` starts `line.above` above
+    /// the top of the visible text, where it was before the edits.
+    private func keep(line: (offset: Int, above: CGFloat), in textView: NSTextView) {
+        guard let scrollView = textView.enclosingScrollView,
+              let frame = lineFrame(at: line.offset, in: textView) else { return }
+        let clip = scrollView.contentView
+        let target = frame.minY + line.above - scrollView.contentInsets.top
+        if abs(clip.bounds.origin.y - target) > 0.5 {
+            (scrollView as? ClampedScrollView)?.cancelPendingScrollRestore()
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: target))
+            scrollView.reflectScrolledClipView(clip)
+            (scrollView as? ClampedScrollView)?.clampToInsets()
         }
     }
 }
