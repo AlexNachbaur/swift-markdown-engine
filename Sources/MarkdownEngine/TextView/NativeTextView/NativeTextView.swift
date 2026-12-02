@@ -238,7 +238,11 @@ final class NativeTextView: NSTextView {
         guard let coord = delegate as? NativeTextViewCoordinator else { return }
         // Emptying a composition ends it, and composing over a selection deleted that.
         if !hasMarkedText(), coord.sourceEdits.hasUnreportedEdits { didChangeText() }
-        guard hasMarkedText() else { return }
+        guard hasMarkedText() else {
+            // A composition that ended without changing the text reports nothing.
+            coord.handle?.checkExternalEditsReady()
+            return
+        }
         let marked = markedRange()
         guard marked.location != NSNotFound, marked.length > 0 else { return }
         // The composition mutated the storage without textDidChange, and

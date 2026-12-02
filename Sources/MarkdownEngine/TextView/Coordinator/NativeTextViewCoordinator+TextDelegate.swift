@@ -84,7 +84,7 @@ extension NativeTextViewCoordinator {
                 bottomTextView.recalcOverscroll(for: scrollView, debugTag: "textDidChange")
                 (scrollView as? ClampedScrollView)?.clampToInsets()
             }
-            if let completedTextMutation, bindingFollows(documentId) {
+            if let completedTextMutation, bindingFollows(documentId), !isApplyingExternalEdits {
                 onTextMutation?(completedTextMutation)
             }
             reportEditorChange(tv)
@@ -362,7 +362,7 @@ extension NativeTextViewCoordinator {
             }
         }
         previousActiveTokenIndices = activeTokenIndices
-        if let completedTextMutation, bindingFollows(documentId) {
+        if let completedTextMutation, bindingFollows(documentId), !isApplyingExternalEdits {
             onTextMutation?(completedTextMutation)
         }
         PerfTrace.measure("sourceEdits") { reportEditorChange(tv) }
@@ -371,6 +371,8 @@ extension NativeTextViewCoordinator {
 
     /// Last in a text change: the handler may edit the text.
     private func reportEditorChange(_ textView: NSTextView) {
+        // External edits aren't reported back; `applyExternalEdits` settles them.
+        guard !isApplyingExternalEdits else { return }
         // A Writing Tools session is one change, when it ends; a final edit in one
         // (a panel result, typing after it) is in the binding now, so it is reported.
         if !isWritingToolsActive || writingToolsEditIsFinal(textView) { reportSourceChange(origin: .editor) }

@@ -15,7 +15,7 @@ import SwiftUI
 ///
 /// The coordinator is created automatically by SwiftUI; embedders never
 /// construct one directly. Behaviors that don't fit in the main file live
-/// in extensions (Autocorrect, CodeBlocks, Find, InlineSelection,
+/// in extensions (Autocorrect, CodeBlocks, ExternalEdits, Find, InlineSelection,
 /// Notifications, Restyling, TextDelegate, WritingTools).
 public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var documentId: String?
@@ -192,6 +192,14 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     var isRebuildingDocument = false
     var lastSyncedText: String
     var isProgrammaticEdit: Bool = false
+    /// Edits made elsewhere are going in; see `+ExternalEdits`. They aren't reported.
+    var isApplyingExternalEdits = false
+    /// `onSourceChange` is being called. The change around it may not be over: a
+    /// smart-input edit places the caret after it reports.
+    var isReportingSourceChange = false
+    /// What an external edit going in changes in the display text that
+    /// `wikiLinkMetadata` is in, until the metadata is taken for the new text.
+    var externalDisplayEdit: DisplayEditRegion?
     var isWritingToolsActive: Bool = false
     weak var wtChildWindow: NSWindow?
     var wtInitialChildOrigin: CGPoint?
@@ -262,6 +270,8 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// Diagnostic: whether the last completed textDidChange ran with a
     /// trusted single-edit descriptor (fast paths). Read by tests.
     var debugLastEditWasTrusted: Bool? = nil
+    /// Diagnostic: how many times the whole text was rebuilt. Read by tests.
+    var debugRebuildCount = 0
 #endif
     var pendingPreEditActiveTokenIndices: Set<Int>? = nil
     var previousCaretLocation: Int? = nil
@@ -567,15 +577,20 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// Takes the text view's text as the one `wikiLinkMetadata` is in.
     func markWikiLinkMetadataCurrent() {
         wikiLinkMetadataText = textView?.string ?? ""
+        externalDisplayEdit = nil
     }
 
     /// `wikiLinkMetadata` with its links where they are in `displayText`, for their ids.
     /// A link in what changed is left out: only its own name can say which it is. The
     /// texts are compared rather than the edited range trusted, which reaches the end
-    /// of the paragraph for some input methods.
+    /// of the paragraph for some input methods. An external edit says what it changed
+    /// (`externalDisplayEdit`): where text repeats, comparing can find another place.
     func wikiLinkMetadata(in displayText: String) -> [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] {
+        let told = externalDisplayEdit.flatMap {
+            (wikiLinkMetadataText as NSString).length + $0.delta == (displayText as NSString).length ? $0 : nil
+        }
         // Not `hasSameUTF16`: on the text storage's string that took 2 ms a keystroke.
-        let changed = DisplayEditRegion.between(wikiLinkMetadataText, displayText)
+        let changed = told ?? DisplayEditRegion.between(wikiLinkMetadataText, displayText)
         guard changed.oldLength > 0 || changed.newLength > 0 else { return wikiLinkMetadata }
         var moved: [WikiLinkService.RangeKey: WikiLinkService.LinkMetadata] = [:]
         moved.reserveCapacity(wikiLinkMetadata.count)
@@ -681,6 +696,8 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// Reports what led from the last reported source text to ``lastComputedStorage``,
     /// if anything.
     func reportSourceChange(origin: MarkdownSourceChange.Origin) {
+        // Whatever held external edits back may have ended with this change.
+        defer { MainActor.assumeIsolated { handle?.checkExternalEditsReady() } }
         let metadata = configuration.rawSourceMode ? [:] : wikiLinkMetadata
         guard bindingFollows(documentId) else {
             // What the binding won't get isn't reported either.
@@ -696,6 +713,8 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
         if isStart { sourceEdits.reset(source: "", metadata: [:], documentId: documentId) }
         let edits = sourceEdits.takeEdits(to: lastComputedStorage, metadata: metadata)
         if isStart || !edits.isEmpty {
+            isReportingSourceChange = true
+            defer { isReportingSourceChange = false }
             onSourceChange(MarkdownSourceChange(edits: edits, origin: isStart ? .start : origin))
         }
     }
@@ -726,6 +745,7 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
 
     // Methods are split across the following extensions:
     //   - +TextDelegate    — NSTextViewDelegate hot path
+    //   - +ExternalEdits   — edits made elsewhere, put in as a keystroke is
     //   - +Restyling       — restyle pipeline + parsedDocument cache
     //   - +InlineSelection — inline-token detection + image-embed activation
     //   - +CodeBlocks      — copy-button overlay

@@ -5,6 +5,19 @@
 
 import AppKit
 
+/// What ``MarkdownEditorHandle/applyExternalEdits(_:)`` did.
+public enum MarkdownExternalEditsResult: Equatable, Sendable {
+    /// The edits are in the text.
+    case applied
+    /// Nothing changed, because no editor is mounted or a composition, a Writing
+    /// Tools session, a rebuild or a document switch is under way.
+    /// ``MarkdownEditorHandle/onExternalEditsReady`` is called once that is over.
+    case deferred
+    /// Nothing changed, because the edits don't fit the source text: a range is out
+    /// of bounds, or the edits overlap or aren't last first.
+    case invalid
+}
+
 /// An embedder's reference to a mounted editor.
 ///
 /// Create one, keep it as long as the host view, and pass it to one
@@ -47,9 +60,54 @@ public final class MarkdownEditorHandle {
         return map.displayRange(forSourceRange: range)
     }
 
+    /// Puts edits made elsewhere into the source text, such as another person's,
+    /// merged in by the embedder. They are applied as a keystroke is, but with no
+    /// undo entry and no smart input, and aren't reported back as a
+    /// ``MarkdownSourceChange``. The caret, the selection and the text on screen
+    /// stay where they were. It works in view mode too.
+    ///
+    /// The edits are in the source text as ``sourceText`` holds it, ordered as a
+    /// ``MarkdownSourceChange``'s are. If the text the editor ends up with differs
+    /// from the edited source text (a link shown under its target's current name is
+    /// written under it), the difference is reported as an `editor` change before
+    /// this returns, so a mirror stays equal to ``sourceText``.
+    @discardableResult
+    public func applyExternalEdits(_ edits: [MarkdownSourceEdit]) -> MarkdownExternalEditsResult {
+        guard let coordinator else {
+            waitsForExternalEdits = true
+            return .deferred
+        }
+        let result = coordinator.applyExternalEdits(edits)
+        if result == .deferred { waitsForExternalEdits = true }
+        return result
+    }
+
+    /// Called once edits that ``applyExternalEdits(_:)`` deferred can be applied.
+    /// By then the source text may have changed, so they are to be worked out again.
+    public var onExternalEditsReady: (() -> Void)?
+
+    /// ``applyExternalEdits(_:)`` deferred edits, and ``onExternalEditsReady`` is due.
+    private var waitsForExternalEdits = false
+    private var isReadinessCheckQueued = false
+
+    /// Calls ``onExternalEditsReady`` if edits are waiting and can be applied, after
+    /// the current event: whatever kept them out may be ending around the caller.
+    func checkExternalEditsReady() {
+        guard waitsForExternalEdits, !isReadinessCheckQueued else { return }
+        isReadinessCheckQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            isReadinessCheckQueued = false
+            guard waitsForExternalEdits, coordinator?.canApplyExternalEdits == true else { return }
+            waitsForExternalEdits = false
+            onExternalEditsReady?()
+        }
+    }
+
     func attach(to coordinator: NativeTextViewCoordinator) {
         guard self.coordinator !== coordinator else { return }
         self.coordinator = coordinator
+        checkExternalEditsReady()
     }
 
     /// Only if it still refers to `coordinator`: a remount can attach the new

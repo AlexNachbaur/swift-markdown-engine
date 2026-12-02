@@ -283,7 +283,10 @@ Two sub-folders matter:
 - `Coordinator/` — `NSTextViewDelegate` glue, split by concern (restyling,
   writing-tools, find, code-blocks, inline selection, autocorrect).
   `SourceEditTracker` notes where the text storage changed and turns each
-  finished change into edits of the source text, for `onSourceChange`
+  finished change into edits of the source text, for `onSourceChange`.
+  `+ExternalEdits` runs the other way: it maps edits of the source text made
+  elsewhere to the least replacement in the display text and puts it in through
+  the keystroke path, for `MarkdownEditorHandle.applyExternalEdits`
 
 Application of `[StyledRange]` to text storage happens in
 `Coordinator/NativeTextViewCoordinator+Restyling.swift` →

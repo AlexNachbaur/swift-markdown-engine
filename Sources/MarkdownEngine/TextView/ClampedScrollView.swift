@@ -102,6 +102,9 @@ final class ClampedScrollView: NSScrollView {
         pendingRestoreDeadline = Date(timeIntervalSinceNow: 1.0)
     }
 
+    /// A restore is still waiting for the geometry to land it.
+    var hasPendingScrollRestore: Bool { pendingRestoreY != nil }
+
     /// The reader (or something acting for them) moved the viewport — that position
     /// wins over anything still queued. Every path that scrolls the clip view
     /// directly must call this: find-match reveal, keyboard paging, drag-select
