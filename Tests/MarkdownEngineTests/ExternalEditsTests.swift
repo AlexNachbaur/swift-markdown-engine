@@ -402,6 +402,8 @@ struct ExternalEditsTests {
         await editor.settle()
         #expect(ready == 0)
         editor.textView.insertText("漢", replacementRange: whole)
+        // The composition is one local edit, with nothing of the edit that waited.
+        #expect(editor.changes == [MarkdownSourceChange(edits: [edit(1, 0, "漢")], origin: .editor)])
         await editor.settle()
         #expect(ready == 1)
         #expect(editor.remote([edit(0, 0, "x")]) == .applied)
