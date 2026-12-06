@@ -235,7 +235,8 @@ extension NativeTextViewCoordinator {
         _ = self.textView(textView, shouldChangeTextIn: replacement.range, replacementString: replacement.text)
         // AppKit's undo replays fixed ranges, which another person's edit moves: the
         // stack is dropped before it is used again, as after any text from outside.
-        if let undo = textView.undoManager, undo.canUndo || undo.canRedo {
+        // The embedder's undo (E-4) is its own to keep.
+        if embedderUndoManager == nil, let undo = textView.undoManager, undo.canUndo || undo.canRedo {
             noteUndoBaseline(for: documentId, text: textView.string)
         }
         let (font, paragraphStyle) = TextStylingService.makeBaseFontAndStyle(

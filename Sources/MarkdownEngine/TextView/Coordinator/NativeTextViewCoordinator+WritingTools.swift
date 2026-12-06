@@ -20,7 +20,8 @@ extension NativeTextViewCoordinator {
         resetWritingToolsSession()
         isWritingToolsActive = true
         wtInitialSelectionRange = sel.length > 0 ? sel : nil
-        observeUndoNotifications(for: textView.undoManager)
+        // The manager ⌘Z reaches: the embedder's, when it gave one (E-4).
+        observeUndoNotifications(for: (textView as? NativeTextView)?.menuUndoManager ?? textView.undoManager)
         scheduleChildWindowFix(textView: textView, attemptsRemaining: 20)
     }
 

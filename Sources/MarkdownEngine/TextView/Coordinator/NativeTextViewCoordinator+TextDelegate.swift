@@ -29,8 +29,10 @@ extension NativeTextViewCoordinator {
     /// each switch). Returning a manager keyed on the current `documentId` gives
     /// each file its own undo stack that survives switching away and back.
     /// Returning the *same* instance for a given document on every call is
-    /// required — a fresh manager per call breaks undo.
+    /// required — a fresh manager per call breaks undo. The embedder's own, when it
+    /// gave one (E-4), takes their place.
     public func undoManager(for view: NSTextView) -> UndoManager? {
+        if let embedderUndoManager { return embedderUndoManager }
         let key = documentId ?? "__default__"
         if let existing = undoManagers[key] {
             return existing

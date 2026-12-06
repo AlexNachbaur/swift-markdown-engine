@@ -115,6 +115,13 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
     public var onSourceChange: ((MarkdownSourceChange) -> Void)?
     /// Refers to the editor while it is mounted; see ``MarkdownEditorHandle``.
     public var handle: MarkdownEditorHandle?
+    /// Undo for this editor in place of the engine's own (E-4), for a document whose
+    /// undo the embedder keeps itself, such as one other people edit too. The text
+    /// view registers nothing in it and the engine never clears it; ⌘Z, ⇧⌘Z and the
+    /// Edit menu's Undo and Redo go to it. A Writing Tools session ends on its
+    /// `NSUndoManagerDidUndoChange`, which a subclass that overrides `undo()` without
+    /// calling `super` posts itself. Nil keeps the engine's undo per document.
+    public var undoManager: UndoManager?
     /// Build the editor's right-click menu (the engine ships no menu). Receives the default
     /// NSMenu + the current selection range; return the menu to display (or unchanged).
     public var onBuildContextMenu: ((NSMenu, NSRange) -> NSMenu)?
@@ -195,6 +202,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         onTextMutation: ((MarkdownTextMutation) -> Void)? = nil,
         onSourceChange: ((MarkdownSourceChange) -> Void)? = nil,
         handle: MarkdownEditorHandle? = nil,
+        undoManager: UndoManager? = nil,
         onBuildContextMenu: ((NSMenu, NSRange) -> NSMenu)? = nil,
         onInlineSelectionChange: ((InlineSelectionState?) -> Void)? = nil,
         onInlinePreviewKey: ((InlinePreviewKey) -> Bool)? = nil,
@@ -228,6 +236,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         self.onTextMutation = onTextMutation
         self.onSourceChange = onSourceChange
         self.handle = handle
+        self.undoManager = undoManager
         self.onBuildContextMenu = onBuildContextMenu
         self.onInlineSelectionChange = onInlineSelectionChange
         self.onInlinePreviewKey = onInlinePreviewKey
@@ -342,7 +351,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         let font = NSFont(name: fontName, size: fontSize) ?? NSFont.systemFont(ofSize: fontSize)
         textView.font = font
         textView.baseFont = font
-        textView.allowsUndo = true
+        context.coordinator.useUndoManager(undoManager, for: textView)
         textView.isCursorExcluded = isCursorExcluded
         textView.isAutomaticSpellingCorrectionEnabled = configuration.spellChecking.automaticSpellingCorrection
         textView.isContinuousSpellCheckingEnabled = configuration.spellChecking.continuousSpellChecking
@@ -488,6 +497,9 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         context.coordinator.restoreScrollOffset = restoreScrollOffset
         let startsReporting = context.coordinator.onSourceChange == nil && onSourceChange != nil
         context.coordinator.onSourceChange = onSourceChange
+        if context.coordinator.embedderUndoManager !== undoManager {
+            context.coordinator.useUndoManager(undoManager, for: textView)
+        }
         // With a switch, the rebuild for the new document reports its start.
         if startsReporting, !isNodeSwitch { context.coordinator.reportSourceStart() }
         // Only a new one: an editor about to be replaced must not take back the handle.

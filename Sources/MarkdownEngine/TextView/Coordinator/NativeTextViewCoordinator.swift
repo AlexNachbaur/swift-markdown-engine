@@ -44,6 +44,9 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     /// the `undoManager(for:)` delegate method; kept for the most recent documents
     /// (`retainUndo(for:)`).
     var undoManagers: [String: UndoManager] = [:]
+    /// The embedder's undo manager (E-4), vended in place of `undoManagers`: the
+    /// text view registers nothing in it and the engine never clears it.
+    var embedderUndoManager: UndoManager?
     /// Documents whose undo stacks are kept, most recent last.
     var undoRecency: [String] = []
     /// The text each document's undo stack was recorded on, from the moment the
@@ -103,6 +106,21 @@ public final class NativeTextViewCoordinator: NSObject, NSTextViewDelegate {
     func noteUndoBaseline(for documentId: String?, text: String) {
         let key = documentId ?? "__default__"
         if undoBaselines[key] == nil { undoBaselines[key] = text }
+    }
+
+    /// Undo for `textView`: the embedder's `manager` (E-4), in which AppKit then
+    /// registers nothing, or, when nil, the engine's own per document. A switch
+    /// clears the shown document's own stack: while the embedder's was in use, its
+    /// text changed without it, so its ranges would undo the wrong text. Other
+    /// documents' stacks keep theirs.
+    func useUndoManager(_ manager: UndoManager?, for textView: NSTextView) {
+        if embedderUndoManager !== manager {
+            let key = documentId ?? "__default__"
+            undoManagers[key]?.removeAllActions()
+            undoBaselines[key] = nil
+        }
+        embedderUndoManager = manager
+        textView.allowsUndo = manager == nil
     }
 
     /// Before the stack is used again (⌘Z, ⇧⌘Z, the next edit): drop it if the
