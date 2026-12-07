@@ -68,7 +68,7 @@ struct TextStylingService {
         content: RestyleContent = .all,
         configuration: MarkdownEditorConfiguration = .default
     ) -> [NSRange] {
-        let paragraphs = normalize(paragraphCandidates)
+        let candidates = normalize(paragraphCandidates)
 
         textView.typingAttributes = makeBaseTypingAttributes(
             font: baseFont,
@@ -76,13 +76,20 @@ struct TextStylingService {
             theme: configuration.theme
         )
 
-        guard !paragraphs.isEmpty else {
+        guard !candidates.isEmpty else {
             textView.setNeedsDisplay(textView.visibleRect)
             return []
         }
 
         let styleT0 = DispatchTime.now().uptimeNanoseconds
         let text = sourceText ?? textView.string
+        var paragraphs = candidates
+        var precomputedBlocks = precomputedBlocks
+        if case .all = content {
+            let blocks = precomputedBlocks ?? BlockParser.parse(text, registry: configuration.extensionRegistry)
+            precomputedBlocks = blocks
+            paragraphs = normalize(widenToListItems(candidates, blocks: blocks, in: text as NSString))
+        }
         let styledRanges: [StyledRange]
         switch content {
         case .all:
@@ -286,6 +293,36 @@ struct TextStylingService {
             indices[offsets[paragraphIndex]..<offsets[paragraphIndex + 1]].sort()
         }
         return OverlapIndex(offsets: offsets, indices: indices)
+    }
+
+    /// A list item's continuation lines take their indent from its marker
+    /// line, so a restyle that reaches any line of an item restyles all of it:
+    /// an edit on the marker line (an indent, a wider number) or a caret that
+    /// reveals a task box moves the continuation lines with it.
+    static func widenToListItems(_ paragraphs: [NSRange], blocks: [Block], in ns: NSString) -> [NSRange] {
+        paragraphs.map { paragraph in
+            // Blocks tile the document in order: the first one ending past the
+            // paragraph's start, by binary search, then forward while they overlap.
+            var lo = 0, hi = blocks.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if NSMaxRange(blocks[mid].range) <= paragraph.location { lo = mid + 1 } else { hi = mid }
+            }
+            var start = paragraph.location
+            var end = NSMaxRange(paragraph)
+            for candidate in blocks[lo...] {
+                guard candidate.range.location < NSMaxRange(paragraph) else { break }
+                let block = candidate.range
+                guard candidate.kind == .list, NSMaxRange(block) <= ns.length else { continue }
+                let first = max(paragraph.location, block.location)
+                let last = min(NSMaxRange(paragraph), NSMaxRange(block)) - 1
+                guard last >= first else { continue }
+                start = min(start, DocumentAST.listItemStart(at: first, inList: block, ns))
+                let lastItem = DocumentAST.listItemStart(at: last, inList: block, ns)
+                end = max(end, DocumentAST.listItemEnd(from: lastItem, inList: block, ns))
+            }
+            return NSRange(location: start, length: end - start)
+        }
     }
 
     private static func normalize(_ candidates: [NSRange]) -> [NSRange] {

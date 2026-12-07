@@ -71,8 +71,9 @@ struct ListParsingTests {
         #expect(blocks.contains { if case .thematicBreak = $0.kind { return true }; return false })
     }
 
-    @Test func plainLineAfterListDoesNotMergeIn() {
-        let blocks = BlockParser.parse("- item\ntext\n")
+    /// Straight after an item, a plain line continues it (ListContinuationTests).
+    @Test func plainLineAfterBlankDoesNotMergeIn() {
+        let blocks = BlockParser.parse("- item\n\ntext\n")
         #expect(hasList(blocks))
         #expect(blocks.contains { if case .paragraph = $0.kind { return true }; return false })
     }

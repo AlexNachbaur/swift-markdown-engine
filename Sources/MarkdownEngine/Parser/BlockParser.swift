@@ -27,7 +27,7 @@ enum BlockKind: Equatable {
     case paragraph       // inline-bearing
     case heading         // single ATX line (`# …`), inline-bearing content
     case blockquote      // consecutive `>` lines, inline-bearing per line
-    case list            // consecutive list-item lines (`-`/`*`/`+` or `1.`/`1)`)
+    case list            // consecutive list-item lines (`-`/`*`/`+` or `1.`/`1)`) and the lines continuing their text
     case fencedCode      // ```…``` — opaque (no inline parsing inside)
     case blockLatex      // $$…$$ — opaque
     case table           // GFM table — opaque (rendered as a unit)
@@ -280,6 +280,15 @@ enum BlockParser {
                 if winLast + 1 < oldBlocks.count, oldBlocks[winLast + 1].kind == .paragraph {
                     return nil
                 }
+            case .list:
+                // Same for a list, which takes a following text line in as
+                // its last item's continuation and following items in as its
+                // own: the edit may have turned what ended it into its text
+                // (a heading turned item, a separator deleted).
+                if winLast + 1 < oldBlocks.count,
+                   oldBlocks[winLast + 1].kind == .paragraph || oldBlocks[winLast + 1].kind == .list {
+                    return nil
+                }
             default: break
             }
         }
@@ -360,6 +369,25 @@ enum BlockParser {
             return end
         }
 
+        /// Does line `j` start a block that ends the paragraph above it? The
+        /// same test ends a list item's text (CommonMark's paragraph
+        /// continuation text, which a list item takes lazily too).
+        func interruptsParagraph(_ j: Int) -> Bool {
+            let next = lineText(j)
+            if isBlank(next) || isThematicBreak(next)
+                || isHeading(next) || isBlockquote(next) || isListItem(next) { return true }
+            // A table (row + separator), a CLOSED code fence, a
+            // block-LaTeX run, or an extension fence interrupts it —
+            // an unclosed opener stays part of the paragraph.
+            if isFence(next), fenceCloseIndex(from: j) != nil { return true }
+            if isTableRow(next), j + 1 < lines.count, isTableSeparator(lineText(j + 1)) { return true }
+            if isBlockLatexOpen(next), blockLatexCloseIndex(from: j) != nil { return true }
+            if registry.blockEntry(opening: next) != nil { return true }
+            // HTML start conditions 1–6 interrupt a paragraph; 7 (any
+            // other complete tag) does not, per CommonMark.
+            return htmlBlockEndIndex(from: j, allowing: HTMLBlockStart.interruptingParagraph) != nil
+        }
+
         // 2. Classify + group.
         var blocks: [Block] = []
         var i = 0
@@ -398,8 +426,27 @@ enum BlockParser {
 
             } else if isListItem(line) {
                 // Consecutive list-item lines form one list block; per-item detail is parsed in DocumentAST.
+                // A text line straight after an item continues that item, as
+                // in CommonMark: indented to the item's text or not (a lazy
+                // continuation), unless it starts a block of its own. An item
+                // with no text on its marker line has no paragraph to continue
+                // lazily, so it takes only a line indented past its marker.
+                // After a blank line the item is over.
                 var end = i
-                while end + 1 < lines.count, isListItem(lineText(end + 1)) { end += 1 }
+                var emptyItemColumn = emptyListItemContentColumn(line)
+                while end + 1 < lines.count {
+                    let next = lineText(end + 1)
+                    if isListItem(next) {
+                        emptyItemColumn = emptyListItemContentColumn(next)
+                    } else {
+                        if interruptsParagraph(end + 1) { break }
+                        if let column = emptyItemColumn {
+                            guard leadingColumns(next) >= column else { break }
+                            emptyItemColumn = nil
+                        }
+                    }
+                    end += 1
+                }
                 blocks.append(Block(kind: .list, range: union(lines[i...end])))
                 i = end + 1
 
@@ -432,22 +479,7 @@ enum BlockParser {
             } else {
                 // Paragraph: merge consecutive plain (non-blank, non-special) lines.
                 var end = i
-                while end + 1 < lines.count {
-                    let next = lineText(end + 1)
-                    if isBlank(next) || isThematicBreak(next)
-                        || isHeading(next) || isBlockquote(next) || isListItem(next) { break }
-                    // A table (row + separator), a CLOSED code fence, a
-                    // block-LaTeX run, or an extension fence interrupts it —
-                    // an unclosed opener stays part of the paragraph.
-                    if isFence(next), fenceCloseIndex(from: end + 1) != nil { break }
-                    if isTableRow(next), end + 2 < lines.count, isTableSeparator(lineText(end + 2)) { break }
-                    if isBlockLatexOpen(next), blockLatexCloseIndex(from: end + 1) != nil { break }
-                    if registry.blockEntry(opening: next) != nil { break }
-                    // HTML start conditions 1–6 interrupt a paragraph; 7 (any
-                    // other complete tag) does not, per CommonMark.
-                    if htmlBlockEndIndex(from: end + 1, allowing: HTMLBlockStart.interruptingParagraph) != nil { break }
-                    end += 1
-                }
+                while end + 1 < lines.count, !interruptsParagraph(end + 1) { end += 1 }
                 blocks.append(Block(kind: .paragraph, range: union(lines[i...end])))
                 i = end + 1
             }
@@ -510,6 +542,37 @@ enum BlockParser {
         // A space/tab must follow the marker — a bare `-`/`*`/`1.` stays literal (pre-AST bullet behavior).
         guard let after = rest.first else { return false }
         return after == " " || after == "\t"
+    }
+
+    /// Can `line` continue the text of a list item above it, judged from the
+    /// line alone? The line-local half of `interruptsParagraph`: an opener
+    /// whose block needs a partner further on (a fence, `$$`, a table row)
+    /// counts as a block start, and extension fences and HTML are not seen.
+    /// For scans that cannot see the whole document, like the ordered-list seed.
+    static func mayContinueListItem(_ line: String) -> Bool {
+        !(isBlank(line) || isThematicBreak(line) || isHeading(line) || isBlockquote(line)
+            || isListItem(line) || isFence(line) || isTableRow(line) || isBlockLatexOpen(line))
+    }
+
+    /// For a list-item line with nothing after its marker, the column its text
+    /// starts at on the next line (one past the marker, as CommonMark has it
+    /// for an item that opens with a blank line); nil when the line has text.
+    static func emptyListItemContentColumn(_ line: String) -> Int? {
+        let indent = Substring(line).prefix { $0 == " " || $0 == "\t" }
+        let marker = Substring(line).dropFirst(indent.count).prefix { !$0.isWhitespace }
+        let rest = Substring(line).dropFirst(indent.count + marker.count)
+        guard rest.allSatisfy(\.isWhitespace) else { return nil }
+        return leadingColumns(line) + marker.count + 1
+    }
+
+    /// The width of a line's leading spaces and tabs in columns, a tab
+    /// reaching the next multiple of four (CommonMark's tab stop).
+    static func leadingColumns(_ line: String) -> Int {
+        var columns = 0
+        for c in line {
+            if c == " " { columns += 1 } else if c == "\t" { columns += 4 - columns % 4 } else { break }
+        }
+        return columns
     }
 
     /// A GFM table row: `^[ \t]*\|.+\|[ \t]*$` — outer pipes, content between.

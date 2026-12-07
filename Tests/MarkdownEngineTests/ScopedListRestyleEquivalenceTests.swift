@@ -54,6 +54,11 @@ struct ScopedListRestyleEquivalenceTests {
         ("loose-tail", "1. one\n1. two\n\n1. three\n1. four\n"),
         ("loose-tail-numbered", "1. one\n2. two\n\n3. three\n4. four\n"),
         ("loose-tail-long", "1. a\n1. b\n1. c\n\n1. d\n1. e\n\n1. f\n1. g\n"),
+        ("continuations", "1. one\n   goes on\n1. two\nlazily\n1. three\n   and on\n   and on\n1. four\n"),
+        ("nested-continuations", "1. a\n\t1. a1\n\t   more a1\n\t1. a2\n1. b\n   more b\n"),
+        ("task-continuations", "- [ ] a\n      more a\n- [x] b\n      more b\n1. c\n   more c\n1. d\n"),
+        ("empty-item-then-text", "1. a\n1. \nnot lazy\n1. b\n1. c\n"),
+        ("continuation-then-loose", "1. a\n   more a\n\n1. b\n   more b\n\n1. c\n"),
     ]
 
     /// Through the real apply loop, so the comparison sees what storage sees.

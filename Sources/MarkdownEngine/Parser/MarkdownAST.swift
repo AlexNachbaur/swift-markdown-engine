@@ -11,16 +11,19 @@
 
 import Foundation
 
-/// One list-item line: marker run, optional GFM checkbox, and indent column count.
+/// One list item: marker run, optional GFM checkbox, and indent column count,
+/// with the lines that continue its text (CommonMark's continuation and lazy
+/// continuation lines) after its marker line.
 struct ListItem: Equatable {
-    let range: NSRange          // the item's full line (incl. trailing newline)
+    let range: NSRange          // the item's lines, continuations included (incl. trailing newline)
+    let firstLine: NSRange      // the marker line (incl. its newline); the rest of `range` continues it
     let marker: NSRange
     let ordered: Bool
     let number: Int?            // ordered start value, e.g. `5.` → 5
     let checkbox: NSRange?
     let checked: Bool
     let indent: Int
-    let contentRange: NSRange   // text after the marker (and checkbox)
+    let contentRange: NSRange   // text after the marker (and checkbox), through the last continuation line
     let inlines: [InlineNode]
 }
 
@@ -255,68 +258,84 @@ enum DocumentAST {
                         inlines: scoped ? InlineParser.parse(ns, range: contentRange, registry: registry) : [])
     }
 
-    /// Split a list block into physical items. Scoped passes derive their lines
-    /// directly from the normalized scopes instead of walking the whole block.
+    /// Split a list block into items: an item line plus the lines continuing
+    /// its text, which BlockParser keeps in the block. Scoped passes build only
+    /// the items their scopes reach instead of walking the whole block.
     private static func list(
         _ range: NSRange,
         _ ns: NSString,
         scopedRanges: [NSRange]? = nil,
         registry: ExtensionRegistry = .empty
     ) -> BlockNode {
-        let lineRanges: [NSRange]
-        if let scopedRanges {
-            var selected: [NSRange] = []
-            for scope in scopedRanges {
-                let intersection = NSIntersectionRange(scope, range)
-                guard intersection.length > 0 else { continue }
-                let expanded = NSIntersectionRange(
-                    ns.lineRange(for: intersection),
-                    range
-                )
-                var cursor = expanded.location
-                let end = NSMaxRange(expanded)
-                while cursor < end {
-                    let line = NSIntersectionRange(
-                        ns.lineRange(
-                            for: NSRange(location: cursor, length: 0)
-                        ),
-                        range
-                    )
-                    if line.length > 0, selected.last != line {
-                        selected.append(line)
-                    }
-                    let next = NSMaxRange(line)
-                    guard next > cursor else { break }
-                    cursor = next
-                }
-            }
-            lineRanges = selected
-        } else {
-            var all: [NSRange] = []
-            var cursor = range.location
-            let end = NSMaxRange(range)
-            while cursor < end {
-                let line = ns.lineRange(
-                    for: NSRange(location: cursor, length: 0)
-                )
-                all.append(line)
-                cursor = NSMaxRange(line)
-            }
-            lineRanges = all
+        let blockEnd = NSMaxRange(range)
+        func item(from start: Int) -> ListItem {
+            let end = listItemEnd(from: start, inList: range, ns)
+            return listItem(NSRange(location: start, length: end - start),
+                            firstLine: listLine(at: start, inList: range, ns), ns,
+                            scoped: true, registry: registry)
         }
 
         var items: [ListItem] = []
-        items.reserveCapacity(lineRanges.count)
-        for line in lineRanges {
-            items.append(
-                listItem(line, ns, scoped: true, registry: registry)
-            )
+        if let scopedRanges {
+            for scope in scopedRanges {
+                let intersection = NSIntersectionRange(scope, range)
+                guard intersection.length > 0 else { continue }
+                // A scope that starts on a continuation line still builds its
+                // whole item: the item line carries the geometry.
+                var cursor = listItemStart(at: intersection.location, inList: range, ns)
+                if let last = items.last { cursor = max(cursor, NSMaxRange(last.range)) }
+                while cursor < NSMaxRange(intersection) {
+                    let built = item(from: cursor)
+                    guard built.range.length > 0 else { break }
+                    items.append(built)
+                    cursor = NSMaxRange(built.range)
+                }
+            }
+        } else {
+            var cursor = range.location
+            while cursor < blockEnd {
+                let built = item(from: cursor)
+                guard built.range.length > 0 else { break }
+                items.append(built)
+                cursor = NSMaxRange(built.range)
+            }
         }
         return .list(range: range, items: items)
     }
 
-    /// Parse one list-item line: indent, marker, optional task checkbox, inline content.
-    private static func listItem(_ lineRange: NSRange, _ ns: NSString, scoped: Bool = true, registry: ExtensionRegistry = .empty) -> ListItem {
+    /// The line holding `location`, clipped to list block `block`.
+    private static func listLine(at location: Int, inList block: NSRange, _ ns: NSString) -> NSRange {
+        NSIntersectionRange(ns.lineRange(for: NSRange(location: location, length: 0)), block)
+    }
+
+    /// Where the item holding `location` starts: its marker line, at or above
+    /// `location`'s line. A list block starts with a marker line.
+    static func listItemStart(at location: Int, inList block: NSRange, _ ns: NSString) -> Int {
+        var start = listLine(at: location, inList: block, ns).location
+        while start > block.location,
+              !BlockParser.isListItem(ns.substring(with: listLine(at: start, inList: block, ns))) {
+            start = listLine(at: start - 1, inList: block, ns).location
+        }
+        return start
+    }
+
+    /// Where the item whose marker line starts at `start` ends: past its last
+    /// continuation line, at the next marker line or the end of the block.
+    static func listItemEnd(from start: Int, inList block: NSRange, _ ns: NSString) -> Int {
+        let blockEnd = NSMaxRange(block)
+        var end = NSMaxRange(listLine(at: start, inList: block, ns))
+        while end < blockEnd {
+            let next = listLine(at: end, inList: block, ns)
+            guard next.length > 0, !BlockParser.isListItem(ns.substring(with: next)) else { break }
+            end = NSMaxRange(next)
+        }
+        return end
+    }
+
+    /// Parse one list item: indent, marker and optional task checkbox from its
+    /// first line, inline content through its last continuation line.
+    private static func listItem(_ itemRange: NSRange, firstLine lineRange: NSRange, _ ns: NSString,
+                                 scoped: Bool = true, registry: ExtensionRegistry = .empty) -> ListItem {
         let end = NSMaxRange(lineRange)
         var i = lineRange.location
         var indent = 0
@@ -350,10 +369,10 @@ enum DocumentAST {
                 if i < end, ns.character(at: i) == space || ns.character(at: i) == tab { i += 1 }
             }
         }
-        var contentEnd = end
+        var contentEnd = NSMaxRange(itemRange)
         while contentEnd > i, isLineBreak(ns.character(at: contentEnd - 1)) { contentEnd -= 1 }
         let content = NSRange(location: i, length: max(0, contentEnd - i))
-        return ListItem(range: lineRange, marker: marker, ordered: ordered, number: number,
+        return ListItem(range: itemRange, firstLine: lineRange, marker: marker, ordered: ordered, number: number,
                         checkbox: checkbox, checked: checked, indent: indent,
                         contentRange: content, inlines: scoped ? InlineParser.parse(ns, range: content, registry: registry) : [])
     }

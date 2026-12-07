@@ -267,7 +267,13 @@ enum MarkdownASTStyler {
                 scan = lineRange.location                    // blank line: loose-list spacing
                 continue
             }
-            guard let m = seedOrderedLineRegex.firstMatch(in: line as String, range: full) else { break }
+            guard let m = seedOrderedLineRegex.firstMatch(in: line as String, range: full) else {
+                // Text continuing the item above it is part of that item, not
+                // content between items: skip to the item's own line.
+                guard let item = listItemLine(continuedBy: lineRange, in: ns) else { break }
+                scan = NSMaxRange(item)
+                continue
+            }
             let ws = MarkdownLists.leadingWhitespaceRegex.firstMatch(in: line as String, range: full)
                 .map { line.substring(with: $0.range) } ?? ""
             let number = m.range(at: 2).location != NSNotFound ? Int(line.substring(with: m.range(at: 2))) : nil
@@ -288,6 +294,28 @@ enum MarkdownASTStyler {
             for key in counters.keys where key > item.indent { counters[key] = nil }
         }
         return counters
+    }
+
+    /// The list-item line whose text `line` continues (BlockParser's rule, read
+    /// upward: a run of text lines straight below an item line), or nil when
+    /// `line` is content of its own.
+    private static func listItemLine(continuedBy line: NSRange, in ns: NSString) -> NSRange? {
+        var top = line
+        while top.location > 0 {
+            guard BlockParser.mayContinueListItem(ns.substring(with: top)) else { return nil }
+            let above = ns.lineRange(for: NSRange(location: top.location - 1, length: 0))
+            let aboveText = ns.substring(with: above)
+            if BlockParser.isListItem(aboveText) {
+                // An item with no text takes only a line indented past its marker.
+                if let column = BlockParser.emptyListItemContentColumn(aboveText),
+                   BlockParser.leadingColumns(ns.substring(with: top)) < column {
+                    return nil
+                }
+                return above
+            }
+            top = above
+        }
+        return nil
     }
 
     private static func computeOrderedDisplayNumbers(blocks: [BlockNode], ns: NSString) -> [Int: Int] {
@@ -377,7 +405,7 @@ enum MarkdownASTStyler {
         guard helpers || item.checkbox != nil else { return }
 
         // Line content (item line minus its trailing newline).
-        var line = item.range
+        var line = item.firstLine
         while line.length > 0 {
             let last = ctx.ns.character(at: NSMaxRange(line) - 1)
             guard last == 0x0A || last == 0x0D else { break }
@@ -463,6 +491,7 @@ enum MarkdownASTStyler {
             ps.firstLineHeadIndent = room
             ps.headIndent = room + markerWidth
             attrs.append((line, [.paragraphStyle: ps]))
+            styleContinuationLines(of: item, itemStyle: ps, ctx: ctx, into: &attrs)
             if let box = item.checkbox, !taskRevealed {
                 styleTaskMarker(item, box: box, ctx: ctx, into: &attrs)
             }
@@ -484,6 +513,7 @@ enum MarkdownASTStyler {
         // of its first line.
         ps.headIndent = ctx.config.lists.indentPerLevel + depthIndent + markerWidth
         attrs.append((line, [.paragraphStyle: ps]))
+        styleContinuationLines(of: item, itemStyle: ps, ctx: ctx, into: &attrs)
 
         // 2. Marker decoration (suppressed while the caret edits the syntax).
         if let box = item.checkbox {
@@ -527,6 +557,53 @@ enum MarkdownASTStyler {
             attrs.append((item.marker, markerAttrs))
         }
     }
+
+    /// The lines continuing an item's text start where its wrapped lines do:
+    /// each is a paragraph of its own to TextKit, so it gets the item's style
+    /// with the hanging indent on its first line too, and its leading
+    /// whitespace (source indentation, not text) collapses like a hidden marker.
+    private static func styleContinuationLines(of item: ListItem, itemStyle: NSParagraphStyle, ctx: Ctx,
+                                               into attrs: inout [StyledRange]) {
+        let end = NSMaxRange(item.range)
+        var cursor = NSMaxRange(item.firstLine)
+        guard cursor < end, let ps = itemStyle.mutableCopy() as? NSMutableParagraphStyle else { return }
+        ps.firstLineHeadIndent = ps.headIndent
+        while cursor < end {
+            let lineRange = NSIntersectionRange(ctx.ns.lineRange(for: NSRange(location: cursor, length: 0)), item.range)
+            guard lineRange.length > 0 else { break }
+            var text = lineRange
+            while text.length > 0, isLineBreak(ctx.ns.character(at: NSMaxRange(text) - 1)) { text.length -= 1 }
+            var indent = 0
+            var tabs = false
+            while indent < text.length, isIndentation(ctx.ns.character(at: text.location + indent)) {
+                tabs = tabs || ctx.ns.character(at: text.location + indent) == 0x09
+                indent += 1
+            }
+            var lineStyle: NSParagraphStyle = ps
+            if tabs, let tabbed = ps.mutableCopy() as? NSMutableParagraphStyle {
+                // A tab advances to the next tab stop whatever its font, so a
+                // hidden tab would still jump a whole indent level. A stop for
+                // each indentation character, half the hidden font's size
+                // apart (wider than a hidden space), keeps a tab about as
+                // narrow; tabs after the text go on to the item's own stops.
+                let step = ctx.inlineMarkerFont.pointSize / 2
+                let hidden = (1...indent).map {
+                    NSTextTab(textAlignment: .left, location: ps.headIndent + CGFloat($0) * step)
+                }
+                let last = ps.headIndent + CGFloat(indent) * step
+                tabbed.tabStops = hidden + ps.tabStops.filter { $0.location > last }
+                lineStyle = tabbed
+            }
+            attrs.append((text, [.paragraphStyle: lineStyle]))
+            if indent > 0 {
+                attrs.append((NSRange(location: text.location, length: indent), [.font: ctx.inlineMarkerFont]))
+            }
+            cursor = NSMaxRange(lineRange)
+        }
+    }
+
+    private static func isLineBreak(_ c: unichar) -> Bool { c == 0x0A || c == 0x0D }
+    private static func isIndentation(_ c: unichar) -> Bool { c == 0x20 || c == 0x09 }
 
     /// A task item's own decoration, shared by both geometries: hide `- [ ] `,
     /// hang the drawn box on the `[ ]` range, strike a checked item through.
