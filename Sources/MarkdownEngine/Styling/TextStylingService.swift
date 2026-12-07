@@ -329,9 +329,9 @@ struct TextStylingService {
     /// edit leaves behind on lines it took out of a list (a blank line put in
     /// above them, the item's marker deleted, a line turned into a heading).
     /// They land in a paragraph, or an HTML block, next to the edit but can
-    /// sit any number of lines past the restyle's reach. Reading one attribute
-    /// per line is cheaper than restyling a whole long block per keystroke,
-    /// and the mark, unlike an indent, isn't on a code or quote line already.
+    /// sit any number of lines past the restyle's reach. Only the marked runs
+    /// are visited, so a long code block costs one run lookup, not a read per
+    /// line; and the mark, unlike an indent, isn't on a code or quote line already.
     static func linesLeftByAList(touching paragraphs: [NSRange], blocks: [Block],
                                  in storage: NSAttributedString) -> [NSRange] {
         let ns = storage.string as NSString
@@ -344,13 +344,14 @@ struct TextStylingService {
                 guard block.range.location < NSMaxRange(paragraph) else { break }
                 guard block.kind != .list, NSMaxRange(block.range) <= ns.length,
                       scanned.insert(index).inserted else { continue }
-                var cursor = block.range.location
-                while cursor < NSMaxRange(block.range) {
-                    let line = ns.lineRange(for: NSRange(location: cursor, length: 0))
-                    if storage.attribute(.listContinuationLine, at: cursor, effectiveRange: nil) != nil {
-                        lines.append(line)
+                storage.enumerateAttribute(.listContinuationLine, in: block.range) { value, run, _ in
+                    guard value != nil else { return }
+                    var cursor = run.location
+                    while cursor < NSMaxRange(run) {
+                        let line = ns.lineRange(for: NSRange(location: cursor, length: 0))
+                        if lines.last != line { lines.append(line) }
+                        cursor = NSMaxRange(line)
                     }
-                    cursor = NSMaxRange(line)
                 }
             }
         }

@@ -288,6 +288,43 @@ struct ListContinuationStylingTests {
         #expect(TextStylingService.widenToListItems([prose], blocks: blocks, in: ns) == [prose])
     }
 
+    @Test("an item's start asked for a line outside the list block is that line's own")
+    func listItemStartOutsideTheBlock() {
+        let text = "- a\n  b\n\ntail line\n"
+        let ns = text as NSString
+        let list = BlockParser.computeBlocks(text)[0].range
+        let tail = ns.range(of: "tail line")
+        // Clipping the tail's line to the block gives {0, 0}: the list's own
+        // first line, which would take the tail for a continuation of `a`.
+        #expect(DocumentAST.listItemStart(at: tail.location + 2, inList: list, ns) == tail.location)
+        #expect(DocumentAST.listItemStart(at: ns.range(of: "  b").location, inList: list, ns) == 0)
+    }
+
+    @Test("only lines marked as continuations are found, not code or quote lines' own indent")
+    func linesLeftByAListAreMarkedOnly() {
+        // Styled for real, so the code and quote lines carry their own indent.
+        let text = "- a\n\n```\n    indented code\n  left from the list\n```\n\n> a quote\n"
+        let ns = text as NSString
+        let blocks = BlockParser.computeBlocks(text)
+        #expect(blocks.map(\.kind) == [.list, .blank, .fencedCode, .blank, .blockquote])
+        let storage = NSMutableAttributedString(string: text)
+        let everything = NSRange(location: 0, length: ns.length)
+        TextStylingService.applyStyledRanges(
+            MarkdownASTStyler.styleAttributes(text: text, fontName: fontName, fontSize: 14),
+            paragraphs: [everything], baseAttributes: [:], to: storage)
+        for line in ["    indented code", "> a quote"] {
+            let style = storage.attribute(.paragraphStyle, at: ns.range(of: line).location, effectiveRange: nil)
+                as? NSParagraphStyle
+            #expect((style?.headIndent ?? 0) > 0 || (style?.firstLineHeadIndent ?? 0) > 0,
+                    "\(line) has an indent an indent check would take")
+        }
+        // A line an edit (a fence typed above it) moved into the code block
+        // keeps the mark its continuation styling left.
+        let left = ns.lineRange(for: ns.range(of: "  left from the list"))
+        storage.addAttribute(.listContinuationLine, value: true, range: NSRange(location: left.location, length: left.length - 1))
+        #expect(TextStylingService.linesLeftByAList(touching: [everything], blocks: blocks, in: storage) == [left])
+    }
+
     @Test("lines still marked as continuations are found in any block but a list")
     func linesLeftByAListInAnyBlock() {
         var configuration = MarkdownEditorConfiguration.default
@@ -455,6 +492,20 @@ struct ListContinuationEditingTests {
         #expect(editor.textView.string.contains("  # c line"))
         editor.expectMatchesFullRestyle("heading in the middle")
         #expect(editor.style(at: editor.find("e line"))?.headIndent == 0)
+    }
+
+    @Test("continuation lines a typed fence takes into a code block are reset")
+    func fenceTakesTheLinesIntoCode() {
+        // The closing fence is a lazy continuation while nothing opens it.
+        let editor = Editor("Intro\n\n- a item\n  b line\n  c line\n  d line\n  e line\n```\n\nAfter\n")
+        editor.type("\n", at: editor.find("  b line"))
+        editor.type("```", at: editor.find("  b line") - 1)
+        #expect(editor.textView.string.contains("- a item\n```\n  b line"))
+        let kinds = BlockParser.computeBlocks(editor.textView.string).map(\.kind)
+        #expect(kinds == [.paragraph, .blank, .list, .fencedCode, .blank, .paragraph], "\(kinds)")
+        editor.expectMatchesFullRestyle("fence typed above b")
+        #expect(editor.textView.textStorage?.attribute(.listContinuationLine, at: editor.find("e line"),
+                                                       effectiveRange: nil) == nil)
     }
 
     /// The owner's decision (emdee-app#109), not a bug: leaving a list with
