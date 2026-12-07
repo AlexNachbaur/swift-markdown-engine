@@ -91,7 +91,7 @@ struct TextStylingService {
             let widened = widenToListItems(candidates, blocks: blocks, in: text as NSString)
             var left: [NSRange] = []
             if let storage = textView.textStorage, storage.length == (text as NSString).length {
-                left = indentedParagraphLines(touching: widened, blocks: blocks, in: storage)
+                left = linesLeftByAList(touching: widened, blocks: blocks, in: storage)
             }
             paragraphs = normalize(widened + left)
         }
@@ -324,15 +324,16 @@ struct TextStylingService {
         }
     }
 
-    /// The lines of the paragraphs `paragraphs` touch that still carry an
-    /// indented paragraph style: what an edit leaves behind on lines that were
-    /// a list item's continuation and are text of their own now (a blank line
-    /// put in above them, the item's marker deleted, a line turned into a
-    /// heading). Those lines land in the paragraph next to the edit but can
-    /// sit any number of lines past the restyle's reach. Reading the style of
-    /// each line is cheaper than restyling a whole long paragraph per keystroke.
-    static func indentedParagraphLines(touching paragraphs: [NSRange], blocks: [Block],
-                                       in storage: NSAttributedString) -> [NSRange] {
+    /// The lines of the non-list blocks `paragraphs` touch that are still
+    /// styled as a list item's continuation (`.listContinuationLine`): what an
+    /// edit leaves behind on lines it took out of a list (a blank line put in
+    /// above them, the item's marker deleted, a line turned into a heading).
+    /// They land in a paragraph, or an HTML block, next to the edit but can
+    /// sit any number of lines past the restyle's reach. Reading one attribute
+    /// per line is cheaper than restyling a whole long block per keystroke,
+    /// and the mark, unlike an indent, isn't on a code or quote line already.
+    static func linesLeftByAList(touching paragraphs: [NSRange], blocks: [Block],
+                                 in storage: NSAttributedString) -> [NSRange] {
         let ns = storage.string as NSString
         var scanned = Set<Int>()
         var lines: [NSRange] = []
@@ -341,14 +342,12 @@ struct TextStylingService {
             for index in first..<blocks.count {
                 let block = blocks[index]
                 guard block.range.location < NSMaxRange(paragraph) else { break }
-                guard block.kind == .paragraph, NSMaxRange(block.range) <= ns.length,
+                guard block.kind != .list, NSMaxRange(block.range) <= ns.length,
                       scanned.insert(index).inserted else { continue }
                 var cursor = block.range.location
                 while cursor < NSMaxRange(block.range) {
                     let line = ns.lineRange(for: NSRange(location: cursor, length: 0))
-                    if let style = storage.attribute(.paragraphStyle, at: cursor, effectiveRange: nil)
-                        as? NSParagraphStyle,
-                       style.firstLineHeadIndent > 0 || style.headIndent > 0 {
+                    if storage.attribute(.listContinuationLine, at: cursor, effectiveRange: nil) != nil {
                         lines.append(line)
                     }
                     cursor = NSMaxRange(line)

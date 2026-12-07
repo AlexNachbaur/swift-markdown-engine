@@ -223,33 +223,11 @@ struct ListContinuationStylingTests {
             #expect(continued.firstLineHeadIndent == item.headIndent, "\(fixture.name) caret \(caret)")
             #expect(continued.headIndent == item.headIndent, "\(fixture.name) caret \(caret)")
             #expect(continued.firstLineHeadIndent != item.firstLineHeadIndent, "\(fixture.name): not the item's own line")
-            // The source indentation in front of the text collapses, and
-            // shows while the caret is on its line.
-            let onTheLine = caret == continuation
+            // The source indentation in front of the text collapses.
             for pos in lineStart..<continuation {
-                #expect((font(in: attrs, at: pos)?.pointSize == hiddenSize) == !onTheLine,
-                        "\(fixture.name) indentation at \(pos), caret \(caret)")
+                #expect(font(in: attrs, at: pos)?.pointSize == hiddenSize, "\(fixture.name) indentation at \(pos)")
             }
             #expect(font(in: attrs, at: continuation)?.pointSize != hiddenSize)
-        }
-    }
-
-    @Test("a continuation line's indentation shows while the caret is on that line only")
-    func indentationShowsUnderTheCaret() {
-        let text = "- Parent\n\t- A nested bullet that\n\t  goes on\n\t  and on\n"
-        let ns = text as NSString
-        let goesOn = ns.lineRange(for: ns.range(of: "goes on"))
-        let andOn = ns.lineRange(for: ns.range(of: "and on"))
-        // At the start of the line, at its end, and on the line below.
-        for (caret, shown) in [(goesOn.location, goesOn), (NSMaxRange(goesOn) - 1, goesOn), (andOn.location + 4, andOn)] {
-            let attrs = style(text, caret: caret)
-            for line in [goesOn, andOn] {
-                let hidden = font(in: attrs, at: line.location)?.pointSize == hiddenSize
-                #expect(hidden == (line != shown), "caret \(caret), line \(line)")
-                // A shown tab keeps the item's own stops; a hidden one gets hairline stops.
-                let stops = paragraphStyle(in: attrs, at: line.location)?.tabStops.count ?? 0
-                #expect((stops > 0) == (line != shown), "caret \(caret), line \(line): \(stops) stops")
-            }
         }
     }
 
@@ -309,6 +287,28 @@ struct ListContinuationStylingTests {
         let prose = ns.lineRange(for: ns.range(of: "Intro"))
         #expect(TextStylingService.widenToListItems([prose], blocks: blocks, in: ns) == [prose])
     }
+
+    @Test("lines still marked as continuations are found in any block but a list")
+    func linesLeftByAListInAnyBlock() {
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.services = MarkdownEditorServices(htmlBlocks: InertHTMLBlockRenderer())
+        // As an edit leaves it: a blank line put in, and the lines below it
+        // still styled as the item's, now an HTML block (type 7) and below.
+        let text = "- a\n\n  <span class=\"x\">\n  b\n\nplain\n  c\n- d\n  e\n"
+        let ns = text as NSString
+        let blocks = BlockParser.computeBlocks(text, registry: configuration.extensionRegistry)
+        #expect(blocks.map(\.kind) == [.list, .blank, .htmlBlock, .blank, .paragraph, .list])
+        let storage = NSMutableAttributedString(string: text)
+        let marked = ["  <span", "  b", "  c", "  e"].map { ns.lineRange(for: ns.range(of: $0)) }
+        for line in marked { storage.addAttribute(.listContinuationLine, value: true, range: line) }
+        let everything = NSRange(location: 0, length: ns.length)
+        // `  e` is still a continuation, which the list's own widening covers.
+        #expect(TextStylingService.linesLeftByAList(touching: [everything], blocks: blocks, in: storage)
+                == Array(marked.prefix(3)))
+        let blank = ns.lineRange(for: NSRange(location: ns.range(of: "<span").location - 3, length: 0))
+        #expect(TextStylingService.linesLeftByAList(touching: [blank], blocks: blocks, in: storage).isEmpty,
+                "only blocks the restyle touches")
+    }
 }
 
 /// Through the editor: an edit or a caret move restyles only the lines around
@@ -322,13 +322,14 @@ struct ListContinuationEditingTests {
         let coordinator: NativeTextViewCoordinator
         private var text: String
 
-        init(_ text: String) {
+        init(_ text: String, configuration: MarkdownEditorConfiguration = .default) {
             _ = NSApplication.shared
             self.text = text
             var box = text
             coordinator = NativeTextViewWrapper(
-                text: Binding(get: { box }, set: { box = $0 }), documentId: "A"
+                text: Binding(get: { box }, set: { box = $0 }), configuration: configuration, documentId: "A"
             ).makeCoordinator()
+            textView.configuration = configuration
             textView.isEditable = true
             textView.delegate = coordinator
             coordinator.textView = textView
@@ -477,22 +478,37 @@ struct ListContinuationEditingTests {
         editor.expectContinuationsFollow("- a", ["Hello"], "typed after leaving")
     }
 
-    @Test("moving the caret onto a continuation line shows its indentation, and off hides it")
-    func caretShowsTheIndentation() {
-        let editor = Editor("Intro\n\n- A bullet that\n  goes on\n  and on\n\nAfter\n")
-        func indentationFont() -> CGFloat? {
-            editor.textView.textStorage?.attribute(.font, at: editor.find("  goes on"), effectiveRange: nil)
-                .flatMap { ($0 as? NSFont)?.pointSize }
-        }
-        let hidden = MarkdownEditorConfiguration.default.markers.hiddenMarkerFontSize
-        editor.textView.setSelectedRange(NSRange(location: editor.find("After"), length: 0))
-        #expect(indentationFont() == hidden)
-        editor.textView.setSelectedRange(NSRange(location: editor.find("goes on") + 2, length: 0))
-        #expect(indentationFont() != hidden, "shown under the caret")
-        editor.textView.setSelectedRange(NSRange(location: editor.find("and on") + 2, length: 0))
-        #expect(indentationFont() == hidden, "hidden again on the next line")
-        editor.expectMatchesFullRestyle("after the caret moves")
+    @Test("lines that leave a list as an HTML block are reset too")
+    func htmlBlockLeavesTheList() {
+        var configuration = MarkdownEditorConfiguration.default
+        configuration.services = MarkdownEditorServices(htmlBlocks: InertHTMLBlockRenderer())
+        let text = "Intro\n\n- a item\n  <span class=\"x\">\n  b line\n  c line\n  d line\n\nAfter\n"
+        // A complete tag on its own line (type 7) doesn't interrupt the
+        // item's text, so it is a continuation until a blank line comes.
+        #expect(BlockParser.computeBlocks(text, registry: configuration.extensionRegistry).map(\.kind)
+                == [.paragraph, .blank, .list, .blank, .paragraph])
+        let editor = Editor(text, configuration: configuration)
+        editor.type("\n", at: editor.find("  <span"))
+        let kinds = BlockParser.computeBlocks(editor.textView.string, registry: configuration.extensionRegistry)
+            .map(\.kind)
+        #expect(kinds == [.paragraph, .blank, .list, .blank, .htmlBlock, .blank, .paragraph],
+                "\(kinds) for \(editor.textView.string.debugDescription)")
+        editor.expectMatchesFullRestyle("blank line above an HTML line")
+        #expect(editor.style(at: editor.find("d line"))?.headIndent == 0)
     }
+}
+
+/// Turns HTML blocks on without drawing anything.
+private struct InertHTMLBlockRenderer: HTMLBlockRenderer {
+    let isEnabled = true
+
+    @MainActor
+    func makeView(for block: HTMLBlockContent, heightDidChange: @escaping @MainActor (CGFloat) -> Void) -> NSView {
+        NSView()
+    }
+
+    @MainActor
+    func update(_ view: NSView, for block: HTMLBlockContent) {}
 }
 
 /// What TextKit lays out: the continuation's first character sits where the
@@ -582,9 +598,7 @@ struct ListContinuationLayoutTests {
             return []
         }
         let item = try #require(items.first { $0.firstLine == itemLine })
-        // Editing, the caret sits in the item's text: on the continuation line
-        // itself, its indentation would show.
-        for caret in [-1, item.contentRange.location + 1] {
+        for caret in [-1, continuation] {
             let tv = layOut(fixture.text, caret: caret)
             let wrapped = try #require(lines(in: tv).first {
                 $0.start > item.contentRange.location && $0.start < NSMaxRange(itemLine)

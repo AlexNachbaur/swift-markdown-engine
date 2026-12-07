@@ -307,6 +307,7 @@ enum MarkdownASTStyler {
     private static func listItemLine(continuedBy line: NSRange, in ns: NSString, documentBlocks: [Block]) -> NSRange? {
         let index = BlockParser.firstBlockIndex(endingAfter: line.location, in: documentBlocks)
         guard index < documentBlocks.count, documentBlocks[index].kind == .list,
+              NSLocationInRange(line.location, documentBlocks[index].range),
               NSMaxRange(documentBlocks[index].range) <= ns.length else { return nil }
         let start = DocumentAST.listItemStart(at: line.location, inList: documentBlocks[index].range, ns)
         guard start < line.location else { return nil }
@@ -558,8 +559,7 @@ enum MarkdownASTStyler {
     /// The lines continuing an item's text start where its wrapped lines do:
     /// each is a paragraph of its own to TextKit, so it gets the item's style
     /// with the hanging indent on its first line too, and its leading
-    /// whitespace (source indentation, not text) collapses like a hidden
-    /// marker while the caret is off the line.
+    /// whitespace (source indentation, not text) collapses like a hidden marker.
     private static func styleContinuationLines(of item: ListItem, itemStyle: NSParagraphStyle, ctx: Ctx,
                                                into attrs: inout [StyledRange]) {
         let end = NSMaxRange(item.range)
@@ -577,26 +577,23 @@ enum MarkdownASTStyler {
                 tabs = tabs || ctx.ns.character(at: text.location + indent) == 0x09
                 indent += 1
             }
-            // Like any hidden syntax, the indentation shows while the caret is
-            // on its line, at full width, so it can be seen and edited.
-            let hidden = indent > 0 && !ctx.isActive(text)
             var lineStyle: NSParagraphStyle = ps
-            if hidden, tabs, let tabbed = ps.mutableCopy() as? NSMutableParagraphStyle {
+            if tabs, let tabbed = ps.mutableCopy() as? NSMutableParagraphStyle {
                 // A tab advances to the next tab stop whatever its font, so a
                 // hidden tab would still jump a whole indent level. A stop for
                 // each indentation character, half the hidden font's size
                 // apart (wider than a hidden space), keeps a tab about as
                 // narrow; tabs after the text go on to the item's own stops.
                 let step = ctx.inlineMarkerFont.pointSize / 2
-                let stops = (1...indent).map {
+                let hidden = (1...indent).map {
                     NSTextTab(textAlignment: .left, location: ps.headIndent + CGFloat($0) * step)
                 }
                 let last = ps.headIndent + CGFloat(indent) * step
-                tabbed.tabStops = stops + ps.tabStops.filter { $0.location > last }
+                tabbed.tabStops = hidden + ps.tabStops.filter { $0.location > last }
                 lineStyle = tabbed
             }
-            attrs.append((text, [.paragraphStyle: lineStyle]))
-            if hidden {
+            attrs.append((text, [.paragraphStyle: lineStyle, .listContinuationLine: true]))
+            if indent > 0 {
                 attrs.append((NSRange(location: text.location, length: indent), [.font: ctx.inlineMarkerFont]))
             }
             cursor = NSMaxRange(lineRange)

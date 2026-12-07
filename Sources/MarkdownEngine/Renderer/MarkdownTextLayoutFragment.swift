@@ -33,6 +33,10 @@ extension NSAttributedString.Key {
     /// the fragment can paint a `•` in its place. Set to `true`.
     static let bulletMarker = NSAttributedString.Key("BulletListMarker")
     static let orderedMarker = NSAttributedString.Key("OrderedListMarker")
+    /// Marks a line styled as a list item's continuation. Set to `true`. A
+    /// restyle finds the lines an edit took out of a list by it, wherever
+    /// they landed, without mistaking a code or quote line's own indent.
+    static let listContinuationLine = NSAttributedString.Key("ListContinuationLine")
     /// CGFloat — natural image width; presence flags block as overlay-rendered.
     static let scrollableBlockNaturalWidth = NSAttributedString.Key("ScrollableBlockNaturalWidth")
     /// Int — hash of source text; key for overlay reconcile + offset persistence.
