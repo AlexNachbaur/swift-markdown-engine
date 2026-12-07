@@ -223,11 +223,51 @@ struct ListContinuationStylingTests {
             #expect(continued.firstLineHeadIndent == item.headIndent, "\(fixture.name) caret \(caret)")
             #expect(continued.headIndent == item.headIndent, "\(fixture.name) caret \(caret)")
             #expect(continued.firstLineHeadIndent != item.firstLineHeadIndent, "\(fixture.name): not the item's own line")
-            // The source indentation in front of the text collapses.
+            // The source indentation in front of the text collapses, and
+            // shows while the caret is on its line.
+            let onTheLine = caret == continuation
             for pos in lineStart..<continuation {
-                #expect(font(in: attrs, at: pos)?.pointSize == hiddenSize, "\(fixture.name) indentation at \(pos)")
+                #expect((font(in: attrs, at: pos)?.pointSize == hiddenSize) == !onTheLine,
+                        "\(fixture.name) indentation at \(pos), caret \(caret)")
             }
             #expect(font(in: attrs, at: continuation)?.pointSize != hiddenSize)
+        }
+    }
+
+    @Test("a continuation line's indentation shows while the caret is on that line only")
+    func indentationShowsUnderTheCaret() {
+        let text = "- Parent\n\t- A nested bullet that\n\t  goes on\n\t  and on\n"
+        let ns = text as NSString
+        let goesOn = ns.lineRange(for: ns.range(of: "goes on"))
+        let andOn = ns.lineRange(for: ns.range(of: "and on"))
+        // At the start of the line, at its end, and on the line below.
+        for (caret, shown) in [(goesOn.location, goesOn), (NSMaxRange(goesOn) - 1, goesOn), (andOn.location + 4, andOn)] {
+            let attrs = style(text, caret: caret)
+            for line in [goesOn, andOn] {
+                let hidden = font(in: attrs, at: line.location)?.pointSize == hiddenSize
+                #expect(hidden == (line != shown), "caret \(caret), line \(line)")
+                // A shown tab keeps the item's own stops; a hidden one gets hairline stops.
+                let stops = paragraphStyle(in: attrs, at: line.location)?.tabStops.count ?? 0
+                #expect((stops > 0) == (line != shown), "caret \(caret), line \(line): \(stops) stops")
+            }
+        }
+    }
+
+    @Test("the numbering seed agrees with the parser on lines that open nothing",
+          arguments: ["| x |", "```", "$$"])
+    func numberingSeedAgreesWithTheParser(_ line: String) {
+        // A lone table row, an unclosed fence or an unclosed `$$` starts no
+        // block, so the parser keeps it as the first item's text: the second
+        // item is the run's second, whether the restyle sees all or one line.
+        let text = "1. a\n\(line)\n1. b\n"
+        let ns = text as NSString
+        #expect(BlockParser.computeBlocks(text).map(\.kind) == [.list])
+        let second = ns.range(of: "1. b")
+        for scope in [nil, [ns.lineRange(for: second)]] {
+            let number = style(text, scoped: scope).compactMap { range, attrs in
+                range.location == second.location ? attrs[.orderedMarker] as? String : nil
+            }.first
+            #expect(number == "2.", "\(line) scope \(String(describing: scope))")
         }
     }
 
@@ -300,7 +340,38 @@ struct ListContinuationEditingTests {
             textView.insertText(text, replacementRange: NSRange(location: location, length: 0))
         }
 
+        /// An edit that skips smart input, as a deletion or paste would make it.
+        func edit(_ range: NSRange, _ replacement: String) {
+            guard textView.shouldChangeText(in: range, replacementString: replacement) else { return }
+            textView.textStorage?.replaceCharacters(in: range, with: replacement)
+            textView.didChangeText()
+        }
+
         func find(_ text: String) -> Int { (textView.string as NSString).range(of: text).location }
+
+        /// Per character: the paragraph indents and the font size.
+        private func snapshot() -> [String] {
+            guard let storage = textView.textStorage else { return [] }
+            return (0..<storage.length).map { at in
+                let style = storage.attribute(.paragraphStyle, at: at, effectiveRange: nil) as? NSParagraphStyle
+                let font = storage.attribute(.font, at: at, effectiveRange: nil) as? NSFont
+                return "\(at): \(style?.firstLineHeadIndent ?? -1)/\(style?.headIndent ?? -1) \(font?.pointSize ?? -1)"
+            }
+        }
+
+        /// What the edit's own restyle left equals what restyling the whole
+        /// document gives.
+        func expectMatchesFullRestyle(_ comment: String, sourceLocation: SourceLocation = #_sourceLocation) {
+            let incremental = snapshot()
+            let length = (textView.string as NSString).length
+            coordinator.restyleTextView(textView, paragraphCandidates: [NSRange(location: 0, length: length)])
+            let full = snapshot()
+            for (left, right) in zip(incremental, full) where left != right {
+                Issue.record("\(comment): \(left) after the edit, \(right) restyled whole",
+                             sourceLocation: sourceLocation)
+                return
+            }
+        }
 
         func style(at location: Int) -> NSParagraphStyle? {
             guard let storage = textView.textStorage, location < storage.length else { return nil }
@@ -353,6 +424,74 @@ struct ListContinuationEditingTests {
         editor.textView.setSelectedRange(NSRange(location: editor.find("After"), length: 0))
         #expect(editor.style(at: editor.find("A task"))?.headIndent == hidden)
         editor.expectContinuationsFollow("A task", ["goes on", "and on"], "caret away again")
+    }
+
+    /// Enough lines that some sit past the lines next to any one edit.
+    private static let leaving = "Intro\n\n- a item\n  b line\n  c line\n  d line\n  e line\n\nAfter\n"
+
+    @Test("a blank line put in above continuation lines resets all of them")
+    func blankLineLeavesTheList() {
+        let editor = Editor(Self.leaving)
+        editor.type("\n", at: editor.find("  b line"))
+        #expect(editor.textView.string.contains("a item\n\n  b line"))
+        editor.expectMatchesFullRestyle("blank line above b")
+        #expect(editor.style(at: editor.find("d line"))?.headIndent == 0)
+    }
+
+    @Test("deleting the item's marker resets every line that continued it")
+    func deletedMarkerLeavesTheList() {
+        let editor = Editor(Self.leaving)
+        editor.edit(NSRange(location: editor.find("- a item"), length: 2), "")
+        #expect(editor.textView.string.contains("\na item\n  b line"))
+        editor.expectMatchesFullRestyle("marker deleted")
+        #expect(editor.style(at: editor.find("d line"))?.headIndent == 0)
+    }
+
+    @Test("a continuation line turned into a heading resets the lines below it")
+    func headingSplitsTheList() {
+        let editor = Editor(Self.leaving)
+        editor.type("# ", at: editor.find("c line"))
+        #expect(editor.textView.string.contains("  # c line"))
+        editor.expectMatchesFullRestyle("heading in the middle")
+        #expect(editor.style(at: editor.find("e line"))?.headIndent == 0)
+    }
+
+    /// The owner's decision (emdee-app#109), not a bug: leaving a list with
+    /// Return on an empty item removes its marker, and the next line typed
+    /// there is a lazy continuation of the item above, as CommonMark reads it.
+    @Test("text typed after leaving a list with Return joins the item above, by decision")
+    func textAfterLeavingAListJoinsTheItem() {
+        let editor = Editor("- a\n")
+        editor.type("\n", at: 3)
+        #expect(editor.textView.string == "- a\n- \n")
+        editor.type("\n", at: 6)
+        #expect(editor.textView.string == "- a\n\n")
+        editor.type("Hello", at: editor.textView.selectedRange().location)
+        #expect(editor.textView.string == "- a\nHello\n")
+        let items = DocumentAST.parse(editor.textView.string).flatMap { block -> [ListItem] in
+            if case .list(_, let items) = block { return items }
+            return []
+        }
+        #expect(items.count == 1)
+        #expect(items.first?.range == NSRange(location: 0, length: 10))
+        editor.expectContinuationsFollow("- a", ["Hello"], "typed after leaving")
+    }
+
+    @Test("moving the caret onto a continuation line shows its indentation, and off hides it")
+    func caretShowsTheIndentation() {
+        let editor = Editor("Intro\n\n- A bullet that\n  goes on\n  and on\n\nAfter\n")
+        func indentationFont() -> CGFloat? {
+            editor.textView.textStorage?.attribute(.font, at: editor.find("  goes on"), effectiveRange: nil)
+                .flatMap { ($0 as? NSFont)?.pointSize }
+        }
+        let hidden = MarkdownEditorConfiguration.default.markers.hiddenMarkerFontSize
+        editor.textView.setSelectedRange(NSRange(location: editor.find("After"), length: 0))
+        #expect(indentationFont() == hidden)
+        editor.textView.setSelectedRange(NSRange(location: editor.find("goes on") + 2, length: 0))
+        #expect(indentationFont() != hidden, "shown under the caret")
+        editor.textView.setSelectedRange(NSRange(location: editor.find("and on") + 2, length: 0))
+        #expect(indentationFont() == hidden, "hidden again on the next line")
+        editor.expectMatchesFullRestyle("after the caret moves")
     }
 }
 
@@ -443,7 +582,9 @@ struct ListContinuationLayoutTests {
             return []
         }
         let item = try #require(items.first { $0.firstLine == itemLine })
-        for caret in [-1, continuation] {
+        // Editing, the caret sits in the item's text: on the continuation line
+        // itself, its indentation would show.
+        for caret in [-1, item.contentRange.location + 1] {
             let tv = layOut(fixture.text, caret: caret)
             let wrapped = try #require(lines(in: tv).first {
                 $0.start > item.contentRange.location && $0.start < NSMaxRange(itemLine)

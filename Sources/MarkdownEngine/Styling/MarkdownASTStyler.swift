@@ -53,7 +53,10 @@ enum MarkdownASTStyler {
         codePara.maximumLineHeight = codeLineHeight
         // precomputed=0 ⇒ the document is parsed a SECOND time here (the rebuild already parsed it).
         // Ahead of `ctx` because the ordered-list display numbers are derived from these blocks.
-        let blocks = DocumentAST.parse(text, scopedRanges: scopedRanges, precomputedBlocks: precomputedBlocks,
+        // The whole document's blocks: the scoped AST is built from them, and
+        // the ordered-list seed asks them which lines continue an item.
+        let documentBlocks = precomputedBlocks ?? BlockParser.parse(text, registry: configuration.extensionRegistry)
+        let blocks = DocumentAST.parse(text, scopedRanges: scopedRanges, precomputedBlocks: documentBlocks,
                                        registry: configuration.extensionRegistry)
         let ctx = Ctx(
             ns: ns,
@@ -71,7 +74,7 @@ enum MarkdownASTStyler {
             extensionsByID: configuration.extensionsByID,
             wikiLinkID: wikiLinkIDProvider,
             scopedRanges: scopedRanges,
-            orderedDisplayNumbers: computeOrderedDisplayNumbers(blocks: blocks, ns: ns)
+            orderedDisplayNumbers: computeOrderedDisplayNumbers(blocks: blocks, documentBlocks: documentBlocks, ns: ns)
         )
         var attrs: [StyledRange] = []
         for block in blocks where ctx.inScope(block.range) {
@@ -251,7 +254,7 @@ enum MarkdownASTStyler {
     /// in the full source: same-indent items counted, blank lines skipped, real
     /// content stops it) and returns the next number per indent. Lets a scoped
     /// restyle that only sees a local window continue the document's numbering.
-    private static func seedOrderedCounters(above loc: Int, in ns: NSString) -> [Int: Int] {
+    private static func seedOrderedCounters(above loc: Int, in ns: NSString, documentBlocks: [Block]) -> [Int: Int] {
         guard loc > 0, loc <= ns.length else { return [:] }
         var runLines: [(indent: Int, number: Int?)] = []   // bottom-to-top; nil = bullet/other list
         // From the START of loc's line: callers pass a MARKER offset, which for
@@ -270,7 +273,9 @@ enum MarkdownASTStyler {
             guard let m = seedOrderedLineRegex.firstMatch(in: line as String, range: full) else {
                 // Text continuing the item above it is part of that item, not
                 // content between items: skip to the item's own line.
-                guard let item = listItemLine(continuedBy: lineRange, in: ns) else { break }
+                guard let item = listItemLine(continuedBy: lineRange, in: ns, documentBlocks: documentBlocks) else {
+                    break
+                }
                 scan = NSMaxRange(item)
                 continue
             }
@@ -296,29 +301,20 @@ enum MarkdownASTStyler {
         return counters
     }
 
-    /// The list-item line whose text `line` continues (BlockParser's rule, read
-    /// upward: a run of text lines straight below an item line), or nil when
-    /// `line` is content of its own.
-    private static func listItemLine(continuedBy line: NSRange, in ns: NSString) -> NSRange? {
-        var top = line
-        while top.location > 0 {
-            guard BlockParser.mayContinueListItem(ns.substring(with: top)) else { return nil }
-            let above = ns.lineRange(for: NSRange(location: top.location - 1, length: 0))
-            let aboveText = ns.substring(with: above)
-            if BlockParser.isListItem(aboveText) {
-                // An item with no text takes only a line indented past its marker.
-                if let column = BlockParser.emptyListItemContentColumn(aboveText),
-                   BlockParser.leadingColumns(ns.substring(with: top)) < column {
-                    return nil
-                }
-                return above
-            }
-            top = above
-        }
-        return nil
+    /// The list-item line whose text `line` continues, or nil when `line` is
+    /// content of its own. Asks the document's blocks, so the seed and the
+    /// parser can't disagree about which lines belong to an item.
+    private static func listItemLine(continuedBy line: NSRange, in ns: NSString, documentBlocks: [Block]) -> NSRange? {
+        let index = BlockParser.firstBlockIndex(endingAfter: line.location, in: documentBlocks)
+        guard index < documentBlocks.count, documentBlocks[index].kind == .list,
+              NSMaxRange(documentBlocks[index].range) <= ns.length else { return nil }
+        let start = DocumentAST.listItemStart(at: line.location, inList: documentBlocks[index].range, ns)
+        guard start < line.location else { return nil }
+        return ns.lineRange(for: NSRange(location: start, length: 0))
     }
 
-    private static func computeOrderedDisplayNumbers(blocks: [BlockNode], ns: NSString) -> [Int: Int] {
+    private static func computeOrderedDisplayNumbers(blocks: [BlockNode], documentBlocks: [Block],
+                                                     ns: NSString) -> [Int: Int] {
         var result: [Int: Int] = [:]
         var counters: [Int: Int] = [:]
         // `blocks` is NOT the document: a scoped restyle keeps only the blocks that
@@ -359,7 +355,8 @@ enum MarkdownASTStyler {
                     }
                     if item.ordered, let literal = item.number {
                         if needsSeed {
-                            counters = seedOrderedCounters(above: item.marker.location, in: ns)
+                            counters = seedOrderedCounters(above: item.marker.location, in: ns,
+                                                           documentBlocks: documentBlocks)
                             needsSeed = false
                         }
                         let n = counters[item.indent] ?? literal
@@ -561,7 +558,8 @@ enum MarkdownASTStyler {
     /// The lines continuing an item's text start where its wrapped lines do:
     /// each is a paragraph of its own to TextKit, so it gets the item's style
     /// with the hanging indent on its first line too, and its leading
-    /// whitespace (source indentation, not text) collapses like a hidden marker.
+    /// whitespace (source indentation, not text) collapses like a hidden
+    /// marker while the caret is off the line.
     private static func styleContinuationLines(of item: ListItem, itemStyle: NSParagraphStyle, ctx: Ctx,
                                                into attrs: inout [StyledRange]) {
         let end = NSMaxRange(item.range)
@@ -579,23 +577,26 @@ enum MarkdownASTStyler {
                 tabs = tabs || ctx.ns.character(at: text.location + indent) == 0x09
                 indent += 1
             }
+            // Like any hidden syntax, the indentation shows while the caret is
+            // on its line, at full width, so it can be seen and edited.
+            let hidden = indent > 0 && !ctx.isActive(text)
             var lineStyle: NSParagraphStyle = ps
-            if tabs, let tabbed = ps.mutableCopy() as? NSMutableParagraphStyle {
+            if hidden, tabs, let tabbed = ps.mutableCopy() as? NSMutableParagraphStyle {
                 // A tab advances to the next tab stop whatever its font, so a
                 // hidden tab would still jump a whole indent level. A stop for
                 // each indentation character, half the hidden font's size
                 // apart (wider than a hidden space), keeps a tab about as
                 // narrow; tabs after the text go on to the item's own stops.
                 let step = ctx.inlineMarkerFont.pointSize / 2
-                let hidden = (1...indent).map {
+                let stops = (1...indent).map {
                     NSTextTab(textAlignment: .left, location: ps.headIndent + CGFloat($0) * step)
                 }
                 let last = ps.headIndent + CGFloat(indent) * step
-                tabbed.tabStops = hidden + ps.tabStops.filter { $0.location > last }
+                tabbed.tabStops = stops + ps.tabStops.filter { $0.location > last }
                 lineStyle = tabbed
             }
             attrs.append((text, [.paragraphStyle: lineStyle]))
-            if indent > 0 {
+            if hidden {
                 attrs.append((NSRange(location: text.location, length: indent), [.font: ctx.inlineMarkerFont]))
             }
             cursor = NSMaxRange(lineRange)

@@ -88,7 +88,12 @@ struct TextStylingService {
         if case .all = content {
             let blocks = precomputedBlocks ?? BlockParser.parse(text, registry: configuration.extensionRegistry)
             precomputedBlocks = blocks
-            paragraphs = normalize(widenToListItems(candidates, blocks: blocks, in: text as NSString))
+            let widened = widenToListItems(candidates, blocks: blocks, in: text as NSString)
+            var left: [NSRange] = []
+            if let storage = textView.textStorage, storage.length == (text as NSString).length {
+                left = indentedParagraphLines(touching: widened, blocks: blocks, in: storage)
+            }
+            paragraphs = normalize(widened + left)
         }
         let styledRanges: [StyledRange]
         switch content {
@@ -301,16 +306,10 @@ struct TextStylingService {
     /// reveals a task box moves the continuation lines with it.
     static func widenToListItems(_ paragraphs: [NSRange], blocks: [Block], in ns: NSString) -> [NSRange] {
         paragraphs.map { paragraph in
-            // Blocks tile the document in order: the first one ending past the
-            // paragraph's start, by binary search, then forward while they overlap.
-            var lo = 0, hi = blocks.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if NSMaxRange(blocks[mid].range) <= paragraph.location { lo = mid + 1 } else { hi = mid }
-            }
             var start = paragraph.location
             var end = NSMaxRange(paragraph)
-            for candidate in blocks[lo...] {
+            let first = BlockParser.firstBlockIndex(endingAfter: paragraph.location, in: blocks)
+            for candidate in blocks[first...] {
                 guard candidate.range.location < NSMaxRange(paragraph) else { break }
                 let block = candidate.range
                 guard candidate.kind == .list, NSMaxRange(block) <= ns.length else { continue }
@@ -323,6 +322,40 @@ struct TextStylingService {
             }
             return NSRange(location: start, length: end - start)
         }
+    }
+
+    /// The lines of the paragraphs `paragraphs` touch that still carry an
+    /// indented paragraph style: what an edit leaves behind on lines that were
+    /// a list item's continuation and are text of their own now (a blank line
+    /// put in above them, the item's marker deleted, a line turned into a
+    /// heading). Those lines land in the paragraph next to the edit but can
+    /// sit any number of lines past the restyle's reach. Reading the style of
+    /// each line is cheaper than restyling a whole long paragraph per keystroke.
+    static func indentedParagraphLines(touching paragraphs: [NSRange], blocks: [Block],
+                                       in storage: NSAttributedString) -> [NSRange] {
+        let ns = storage.string as NSString
+        var scanned = Set<Int>()
+        var lines: [NSRange] = []
+        for paragraph in paragraphs {
+            let first = BlockParser.firstBlockIndex(endingAfter: paragraph.location, in: blocks)
+            for index in first..<blocks.count {
+                let block = blocks[index]
+                guard block.range.location < NSMaxRange(paragraph) else { break }
+                guard block.kind == .paragraph, NSMaxRange(block.range) <= ns.length,
+                      scanned.insert(index).inserted else { continue }
+                var cursor = block.range.location
+                while cursor < NSMaxRange(block.range) {
+                    let line = ns.lineRange(for: NSRange(location: cursor, length: 0))
+                    if let style = storage.attribute(.paragraphStyle, at: cursor, effectiveRange: nil)
+                        as? NSParagraphStyle,
+                       style.firstLineHeadIndent > 0 || style.headIndent > 0 {
+                        lines.append(line)
+                    }
+                    cursor = NSMaxRange(line)
+                }
+            }
+        }
+        return lines
     }
 
     private static func normalize(_ candidates: [NSRange]) -> [NSRange] {

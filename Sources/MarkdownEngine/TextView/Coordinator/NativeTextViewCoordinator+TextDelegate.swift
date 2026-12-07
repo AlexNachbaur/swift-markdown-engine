@@ -532,6 +532,13 @@ extension NativeTextViewCoordinator {
         let currentBulletSyntax = MarkdownStyler.bulletSyntaxRange(at: selLoc, in: docText)
         let bulletSyntaxChanged = prevBulletSyntax?.location != currentBulletSyntax?.location
             || prevBulletSyntax?.length != currentBulletSyntax?.length
+        // A list continuation line's indentation is hidden until the caret is
+        // on that line, so moving onto or off one is a crossing too.
+        let prevContinuationIndent = previousCaretLocation.flatMap {
+            DocumentAST.listContinuationIndent(at: $0, in: nsText, blocks: parsed.blocks)
+        }
+        let currentContinuationIndent = DocumentAST.listContinuationIndent(at: selLoc, in: nsText, blocks: parsed.blocks)
+        let continuationIndentChanged = prevContinuationIndent != currentContinuationIndent
         // Ordered markers need no caret signal: their painted number does not
         // depend on where the caret is. A SELECTION over one still reverts it to
         // raw digits — that is the reveal-syntax span below, not a crossing.
@@ -562,7 +569,7 @@ extension NativeTextViewCoordinator {
         } else if isDragSelecting {
             needsRestyleAfterDrag = true
         } else if tokensChanged || taskSyntaxChanged || hrLineChanged || bulletSyntaxChanged
-                    || selectionSpanChanged || needsRestyleAfterDrag {
+                    || continuationIndentChanged || selectionSpanChanged || needsRestyleAfterDrag {
             needsRestyleAfterDrag = false
             // Candidates are built ONLY when a restyle actually runs — this
             // used to happen unconditionally on every selection change,

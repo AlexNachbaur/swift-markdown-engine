@@ -544,20 +544,22 @@ enum BlockParser {
         return after == " " || after == "\t"
     }
 
-    /// Can `line` continue the text of a list item above it, judged from the
-    /// line alone? The line-local half of `interruptsParagraph`: an opener
-    /// whose block needs a partner further on (a fence, `$$`, a table row)
-    /// counts as a block start, and extension fences and HTML are not seen.
-    /// For scans that cannot see the whole document, like the ordered-list seed.
-    static func mayContinueListItem(_ line: String) -> Bool {
-        !(isBlank(line) || isThematicBreak(line) || isHeading(line) || isBlockquote(line)
-            || isListItem(line) || isFence(line) || isTableRow(line) || isBlockLatexOpen(line))
+    /// The index of the first block ending after `location`: the block holding
+    /// it, when it is inside the document. Blocks tile it in order, so this is
+    /// a binary search; `blocks.count` when every block ends at or before it.
+    static func firstBlockIndex(endingAfter location: Int, in blocks: [Block]) -> Int {
+        var lo = 0, hi = blocks.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if NSMaxRange(blocks[mid].range) <= location { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
     }
 
     /// For a list-item line with nothing after its marker, the column its text
     /// starts at on the next line (one past the marker, as CommonMark has it
     /// for an item that opens with a blank line); nil when the line has text.
-    static func emptyListItemContentColumn(_ line: String) -> Int? {
+    private static func emptyListItemContentColumn(_ line: String) -> Int? {
         let indent = Substring(line).prefix { $0 == " " || $0 == "\t" }
         let marker = Substring(line).dropFirst(indent.count).prefix { !$0.isWhitespace }
         let rest = Substring(line).dropFirst(indent.count + marker.count)
@@ -567,7 +569,7 @@ enum BlockParser {
 
     /// The width of a line's leading spaces and tabs in columns, a tab
     /// reaching the next multiple of four (CommonMark's tab stop).
-    static func leadingColumns(_ line: String) -> Int {
+    private static func leadingColumns(_ line: String) -> Int {
         var columns = 0
         for c in line {
             if c == " " { columns += 1 } else if c == "\t" { columns += 4 - columns % 4 } else { break }

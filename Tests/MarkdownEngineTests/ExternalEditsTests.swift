@@ -601,13 +601,13 @@ struct ExternalEditsTests {
                 }
             }
             guard editor.mirror.hasSameUTF16(as: editor.source) else {
-                // Without renaming, the walk reaches an edit the stream misreports,
-                // a bug older than the list parsing that leads it there
-                // (codergirl-dev/emdee-app#114).
+                // Without renaming, step 1345 reaches an edit the stream
+                // misreports, a bug older than the list parsing that leads it
+                // there (codergirl-dev/emdee-app#114). Any other step still fails.
                 withKnownIssue("The edit stream misreports an edit (emdee-app#114)") {
                     Issue.record("step \(step): \(editor.changes.last as Any)")
                 } when: {
-                    !renaming
+                    !renaming && step == 1345
                 }
                 return
             }

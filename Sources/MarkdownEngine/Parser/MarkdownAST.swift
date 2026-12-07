@@ -319,6 +319,24 @@ enum DocumentAST {
         return start
     }
 
+    /// The leading indentation of the list continuation line holding
+    /// `location`, or nil when that line isn't one or has none: what the
+    /// styler hides until the caret is on the line.
+    static func listContinuationIndent(at location: Int, in ns: NSString, blocks: [Block]) -> NSRange? {
+        guard location >= 0, location <= ns.length, ns.length > 0 else { return nil }
+        let line = ns.lineRange(for: NSRange(location: location, length: 0))
+        let index = BlockParser.firstBlockIndex(endingAfter: line.location, in: blocks)
+        guard index < blocks.count, blocks[index].kind == .list, NSMaxRange(blocks[index].range) <= ns.length,
+              listItemStart(at: line.location, inList: blocks[index].range, ns) < line.location else { return nil }
+        var indent = 0
+        while indent < line.length {
+            let c = ns.character(at: line.location + indent)
+            guard c == space || c == tab else { break }
+            indent += 1
+        }
+        return indent > 0 ? NSRange(location: line.location, length: indent) : nil
+    }
+
     /// Where the item whose marker line starts at `start` ends: past its last
     /// continuation line, at the next marker line or the end of the block.
     static func listItemEnd(from start: Int, inList block: NSRange, _ ns: NSString) -> Int {
